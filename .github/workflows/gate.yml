@@ -33,9 +33,11 @@ jobs:
     # billed job per PR run; this job still reports, as SKIPPED, so merge guards that wait for it
     # see it. A push that merges a PR carries commits the PR run already checked, so it is
     # skipped too. Direct pushes to main/master are still checked.
+    # A PR merge is a "Merge pull request #" commit that GitHub itself committed (web-flow).
     if: >-
       github.event_name == 'push' &&
-      !startsWith(github.event.head_commit.message, 'Merge pull request #')
+      !(startsWith(github.event.head_commit.message, 'Merge pull request #') &&
+        github.event.head_commit.committer.username == 'web-flow')
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:

@@ -128,7 +128,8 @@ class RunnerCostTest(unittest.TestCase):
         condition = self.jobs["attribution"].split("    runs-on:", 1)[0]
 
         self.assertIn("github.event_name == 'push' &&", condition)
-        self.assertIn("!startsWith(github.event.head_commit.message, 'Merge pull request #')", condition)
+        self.assertIn("!(startsWith(github.event.head_commit.message, 'Merge pull request #') &&", condition)
+        self.assertIn("github.event.head_commit.committer.username == 'web-flow')", condition)
 
     def test_classify_checks_pr_attribution_after_labelling(self):
         classify = self.jobs["classify"]
