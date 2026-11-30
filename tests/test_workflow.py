@@ -116,6 +116,13 @@ class RunnerCostTest(unittest.TestCase):
             self.assertIn("    runs-on: ubuntu-slim\n", self.jobs[name], name)
         self.assertIn("    runs-on: ubuntu-latest\n", self.jobs["fix"])
 
+    def test_slim_jobs_time_out_within_the_slim_job_cap(self):
+        # ubuntu-slim stops any job at 15 minutes; a larger timeout-minutes would only mislead.
+        for name, body in self.jobs.items():
+            if "    runs-on: ubuntu-slim\n" in body:
+                minutes = re.search(r"^    timeout-minutes: (\d+)$", body, flags=re.MULTILINE).group(1)
+                self.assertLessEqual(int(minutes), 15, name)
+
     def test_attribution_job_checks_direct_pushes_only(self):
         # On PRs it is skipped (and still reports SKIPPED); merge pushes were checked on the PR.
         condition = self.jobs["attribution"].split("    runs-on:", 1)[0]

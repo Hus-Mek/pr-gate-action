@@ -202,7 +202,8 @@ jobs:
     needs: classify
     if: needs.classify.outputs.tier == '3' && github.event.pull_request.draft == false
     runs-on: ubuntu-slim
-    timeout-minutes: 30
+    # ubuntu-slim caps a job at 15 minutes. Review passes have taken under 2 minutes in practice.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -312,7 +313,8 @@ jobs:
       !cancelled() && needs.classify.result == 'success' &&
       needs.classify.outputs.tier != '0' && github.event.pull_request.draft == false
     runs-on: ubuntu-slim
-    timeout-minutes: 20
+    # ubuntu-slim caps a job at 15 minutes. Reviews have taken under 3 minutes in practice.
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write
