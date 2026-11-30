@@ -8,8 +8,8 @@ loop pushes a verified fix for blocking findings. Python 3.11+ standard library 
 
 | Check | What it does |
 |---|---|
-| `attribution` | Fails when a commit message or the PR body carries an AI-tool attribution trailer or footer. Runs on pull requests and on pushes to `main`/`master`. |
-| `classify` | Classifies the merge commit against the base branch, labels the PR `risk:T0` to `risk:T3`, and posts or updates one summary comment. Fails on an empty diff (the branch is already merged) and over the size cap. |
+| `attribution` | Fails when a pushed commit message carries an AI-tool attribution trailer. Runs on direct pushes to `main`/`master`; skipped (reports SKIPPED) on pull requests and on pushes that merge a PR. |
+| `classify` | Classifies the merge commit against the base branch, labels the PR `risk:T0` to `risk:T3`, and posts or updates one summary comment. Then checks the PR's commits and body for AI-tool attribution. Fails on an empty diff (the branch is already merged), over the size cap, and when it finds attribution. |
 | `review-pass` | T3 only: two independent review passes that write findings to a file instead of posting them. |
 | `review` | T1 and T2: one review pass that posts inline findings. T3: posts only the findings both passes agree on. Fails while blocking findings remain on the head commit. |
 | `fix` | Same-repository PRs with blocking findings: an agent makes one `fix(review): ` commit with a regression test, and the gate verifies it. |
@@ -96,6 +96,11 @@ jobs:
 Checks appear as `<caller job id> / <gate job id>`, for example `gate / classify` and
 `gate / review`. A merge guard that matches on the last ` / ` segment sees the same names as a
 non-reusable install: `attribution`, `classify`, `review-pass`, `review`, `fix`, `push-fix`.
+
+Require `classify`, not `attribution`, to block PRs that carry AI-tool attribution. On pull requests
+the attribution check runs inside `classify`, and GitHub treats a skipped required check (such as
+`attribution` on a PR) as passing. `review` is skipped when `classify` fails, so a protection rule
+or guard should require `classify` to succeed, not only `review`.
 
 ### Secrets
 

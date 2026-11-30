@@ -106,6 +106,40 @@ class ReusableWorkflowTest(unittest.TestCase):
             self.assertNotIn("&& ref=FETCH_HEAD", body, name)
 
 
+class RunnerCostTest(unittest.TestCase):
+    # Every job bills at least one minute, so the short jobs run on the runner a third the price.
+    def setUp(self):
+        self.jobs = jobs(WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_short_jobs_run_on_slim_and_the_long_agent_job_does_not(self):
+        for name in ("attribution", "classify", "review-pass", "review", "push-fix"):
+            self.assertIn("    runs-on: ubuntu-slim\n", self.jobs[name], name)
+        self.assertIn("    runs-on: ubuntu-latest\n", self.jobs["fix"])
+
+    def test_slim_jobs_time_out_within_the_slim_job_cap(self):
+        # ubuntu-slim stops any job at 15 minutes; a larger timeout-minutes would only mislead.
+        for name, body in self.jobs.items():
+            if "    runs-on: ubuntu-slim\n" in body:
+                minutes = re.search(r"^    timeout-minutes: (\d+)$", body, flags=re.MULTILINE).group(1)
+                self.assertLessEqual(int(minutes), 15, name)
+
+    def test_attribution_job_checks_direct_pushes_only(self):
+        # On PRs it is skipped (and still reports SKIPPED); merge pushes were checked on the PR.
+        condition = self.jobs["attribution"].split("    runs-on:", 1)[0]
+
+        self.assertIn("github.event_name == 'push' &&", condition)
+        self.assertIn("!(startsWith(github.event.head_commit.message, 'Merge pull request #') &&", condition)
+        self.assertIn("github.event.head_commit.committer.username == 'web-flow')", condition)
+
+    def test_classify_checks_pr_attribution_after_labelling(self):
+        classify = self.jobs["classify"]
+        check = 'check_attribution" --range "origin/$BASE_REF..HEAD"'
+
+        self.assertIn(check, classify)
+        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", classify)
+        self.assertLess(classify.index("name: Label and comment"), classify.index(check))
+
+
 class FixJobTest(unittest.TestCase):
     def setUp(self):
         self.fix = jobs(WORKFLOW.read_text(encoding="utf-8"))["fix"]
