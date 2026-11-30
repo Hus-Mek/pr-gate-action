@@ -25,8 +25,16 @@ permissions:
   contents: read
 
 jobs:
+  # Runner choice: the short jobs run on ubuntu-slim (1 vCPU, a third of ubuntu-latest's price per
+  # minute; every job bills at least one minute, so short jobs are mostly that floor). fix stays on
+  # ubuntu-latest: it runs an agent for up to 45 minutes and needs the CPU.
   attribution:
-    runs-on: ubuntu-latest
+    # A push that merges a PR carries commits this job already checked on the PR, so skip it and
+    # spend no minutes. Direct pushes to main/master are still checked.
+    if: >-
+      github.event_name == 'pull_request' ||
+      !startsWith(github.event.head_commit.message, 'Merge pull request #')
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +90,7 @@ jobs:
 
   classify:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
@@ -184,7 +192,7 @@ jobs:
   review-pass:
     needs: classify
     if: needs.classify.outputs.tier == '3' && github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -309,7 +317,7 @@ jobs:
     if: >-
       !cancelled() && needs.classify.result == 'success' &&
       needs.classify.outputs.tier != '0' && github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 20
     permissions:
       contents: read
@@ -799,7 +807,7 @@ jobs:
   push-fix:
     needs: [fix]
     if: "!cancelled() && needs.fix.outputs.ok == 'true'"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
       contents: read
