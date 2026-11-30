@@ -106,6 +106,23 @@ class ReusableWorkflowTest(unittest.TestCase):
             self.assertNotIn("&& ref=FETCH_HEAD", body, name)
 
 
+class RunnerCostTest(unittest.TestCase):
+    # Every job bills at least one minute, so the short jobs run on the runner a third the price.
+    def setUp(self):
+        self.jobs = jobs(WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_short_jobs_run_on_slim_and_the_long_agent_job_does_not(self):
+        for name in ("attribution", "classify", "review-pass", "review", "push-fix"):
+            self.assertIn("    runs-on: ubuntu-slim\n", self.jobs[name], name)
+        self.assertIn("    runs-on: ubuntu-latest\n", self.jobs["fix"])
+
+    def test_attribution_skips_pr_merge_pushes_but_checks_direct_pushes(self):
+        condition = self.jobs["attribution"].split("    runs-on:", 1)[0]
+
+        self.assertIn("github.event_name == 'pull_request' ||", condition)
+        self.assertIn("!startsWith(github.event.head_commit.message, 'Merge pull request #')", condition)
+
+
 class FixJobTest(unittest.TestCase):
     def setUp(self):
         self.fix = jobs(WORKFLOW.read_text(encoding="utf-8"))["fix"]
