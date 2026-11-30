@@ -116,11 +116,20 @@ class RunnerCostTest(unittest.TestCase):
             self.assertIn("    runs-on: ubuntu-slim\n", self.jobs[name], name)
         self.assertIn("    runs-on: ubuntu-latest\n", self.jobs["fix"])
 
-    def test_attribution_skips_pr_merge_pushes_but_checks_direct_pushes(self):
+    def test_attribution_job_checks_direct_pushes_only(self):
+        # On PRs it is skipped (and still reports SKIPPED); merge pushes were checked on the PR.
         condition = self.jobs["attribution"].split("    runs-on:", 1)[0]
 
-        self.assertIn("github.event_name == 'pull_request' ||", condition)
+        self.assertIn("github.event_name == 'push' &&", condition)
         self.assertIn("!startsWith(github.event.head_commit.message, 'Merge pull request #')", condition)
+
+    def test_classify_checks_pr_attribution_after_labelling(self):
+        classify = self.jobs["classify"]
+        check = 'check_attribution" --range "origin/$BASE_REF..HEAD"'
+
+        self.assertIn(check, classify)
+        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", classify)
+        self.assertLess(classify.index("name: Label and comment"), classify.index(check))
 
 
 class FixJobTest(unittest.TestCase):

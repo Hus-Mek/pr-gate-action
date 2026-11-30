@@ -29,10 +29,12 @@ jobs:
   # minute; every job bills at least one minute, so short jobs are mostly that floor). fix stays on
   # ubuntu-latest: it runs an agent for up to 45 minutes and needs the CPU.
   attribution:
-    # A push that merges a PR carries commits this job already checked on the PR, so skip it and
-    # spend no minutes. Direct pushes to main/master are still checked.
+    # Push-only: on a pull request the same check runs as classify's last step, which saves a
+    # billed job per PR run; this job still reports, as SKIPPED, so merge guards that wait for it
+    # see it. A push that merges a PR carries commits the PR run already checked, so it is
+    # skipped too. Direct pushes to main/master are still checked.
     if: >-
-      github.event_name == 'pull_request' ||
+      github.event_name == 'push' &&
       !startsWith(github.event.head_commit.message, 'Merge pull request #')
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -187,6 +189,13 @@ jobs:
           fi
           echo "::error::$LINES counted lines exceed the hard cap. Split the PR, or a maintainer adds the size-exception label and re-runs this job."
           exit 1
+      # Last, so the label and summary comment post even when this fails. A failure here skips the
+      # review: removing a trailer rewrites the commits, and that push re-runs the whole gate.
+      - name: Check commits and PR body for AI attribution
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 "$RUNNER_TEMP/gate/check_attribution" --range "origin/$BASE_REF..HEAD"
 
   # T3 only: two independent Opus passes that write findings instead of posting them.
   review-pass:
