@@ -76,8 +76,10 @@ jobs:
     uses: Hus-Mek/pr-gate-action/.github/workflows/gate.yml@v1
     with:
       gate_ref: v1
+      review_provider: claude # optional; set to openrouter for DeepSeek via OpenRouter
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }} # optional; needed when review_provider is openrouter
       PR_GATE_PUSH_TOKEN: ${{ secrets.PR_GATE_PUSH_TOKEN }}
 ```
 
@@ -104,15 +106,40 @@ or guard should require `classify` to succeed, not only `review`.
 
 ### Secrets
 
-Both secrets are optional. Without them the gate still runs `attribution` and `classify`, and
+All secrets are optional. Without them the gate still runs `attribution` and `classify`, and
 skips the steps that need them.
 
 | Secret | Used by | What it is |
 |---|---|---|
-| `CLAUDE_CODE_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | OAuth token for the review and fix agent. Without it, no AI review runs. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | OAuth token for the Claude review and fix agent. Without it, no Claude AI review runs. |
+| `OPENROUTER_API_KEY` | `review-pass`, `review` | OpenRouter API key for `review_provider: openrouter`. Without it, the OpenRouter review is skipped with a notice (it never counts as a pass). |
 | `PR_GATE_PUSH_TOKEN` | `push-fix` | A classic personal access token with only the `repo` scope. Pushes made with the workflow's own `GITHUB_TOKEN` do not trigger new workflow runs, so the fix would never be re-reviewed. Without it, the fix loop is skipped. |
 
 Pull requests from forks do not receive secrets, so they get `attribution` and `classify` only.
+
+### Review provider
+
+`review_provider` defaults to `claude`. Set it to `openrouter` to run the same review prompts on
+OpenCode (`opencode-ai@1.18.31`) with the model `openrouter/deepseek/deepseek-v4.1-flash-1214`
+and pass `OPENROUTER_API_KEY` in `secrets:`. A calling repo changes only its `with:` and `secrets:`
+blocks:
+
+```yaml
+    with:
+      gate_ref: v1
+      review_provider: openrouter
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+```
+
+T1/T2 still post inline findings and one summary comment; T3 still runs two passes and posts only
+what they agree on. The OpenCode review config is injected through `OPENCODE_CONFIG_CONTENT`:
+edit, bash, webfetch, websearch, task and external folders are denied, while read, grep and glob
+are allowed; sharing is disabled and `data_collection` is denied. Repository OpenCode config,
+plugins and agent instructions are removed before the review runs, and only the OpenCode step
+receives `OPENROUTER_API_KEY` (never a GitHub token). A missing key skips the review with a
+notice; a crash or an empty or unreadable answer fails the job. `review_provider: openrouter`
+skips the `fix` job with a notice when blocking findings remain, so fix them by hand.
 
 ### Per-repository policy
 
@@ -135,5 +162,6 @@ actionlint .github/workflows/gate.yml .github/workflows/test.yml examples/caller
 | `gate/risk-policy.toml` | Default risk policy. |
 | `gate/check_attribution.py` | Attribution check for a commit range and the PR body. |
 | `gate/agree.py` | Agreement filter for the two T3 passes. |
+| `gate/findings_from_answer.py` | Reads the OpenCode review answer into `findings.json`. |
 | `tools/review_loop.py` | Fix-round counting, fix verification, and a local `status` command. |
 | `.github/workflows/gate.yml` | The reusable workflow. |
