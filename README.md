@@ -76,8 +76,9 @@ jobs:
     uses: Hus-Mek/pr-gate-action/.github/workflows/gate.yml@v1
     with:
       gate_ref: v1
-      review_provider: claude # optional; set to openrouter for Gemini 4 Neon via OpenRouter
+      review_provider: google # optional; google (Antigravity CLI), claude, or openrouter
     secrets:
+      ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }} # needed when review_provider is google
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }} # optional; needed when review_provider is openrouter
       PR_GATE_PUSH_TOKEN: ${{ secrets.PR_GATE_PUSH_TOKEN }}
@@ -112,6 +113,7 @@ skips the steps that need them.
 | Secret | Used by | What it is |
 |---|---|---|
 | `CLAUDE_CODE_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | OAuth token for the Claude review and fix agent. Without it, no Claude AI review runs. |
+| `ANTIGRAVITY_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | Antigravity CLI credential JSON for `review_provider: google`. Without it, the Google review and review-fix loop are skipped with a notice (a skipped review never counts as a pass). |
 | `OPENROUTER_API_KEY` | `review-pass`, `review`, `fix` | OpenRouter API key for `review_provider: openrouter`. Without it, the OpenRouter review and review-fix loop are skipped with a notice (a skipped review never counts as a pass). |
 | `PR_GATE_PUSH_TOKEN` | `push-fix` | A classic personal access token with only the `repo` scope. Pushes made with the workflow's own `GITHUB_TOKEN` do not trigger new workflow runs, so the fix would never be re-reviewed. Without it, the fix loop is skipped. |
 
@@ -119,28 +121,30 @@ Pull requests from forks do not receive secrets, so they get `attribution` and `
 
 ### Review provider
 
-`review_provider` defaults to `claude`. Set it to `openrouter` to run the same review prompts on
-Claude Code CLI (`@anthropic-ai/claude-code@2.1.347`) with the model `google/gemini-4-neon`
-and pass `OPENROUTER_API_KEY` in `secrets:`. A calling repo changes only its `with:` and `secrets:`
-blocks:
+`review_provider` defaults to `google`, which runs the same review prompts through Antigravity CLI
+(`agy`) on Gemini 4 Neon (High) with the Google AI Pro subscription credential in
+`ANTIGRAVITY_OAUTH_TOKEN`. Set `review_provider: openrouter` to run on Claude Code CLI
+(`@anthropic-ai/claude-code@2.1.347`) with `google/gemini-4-neon` and `OPENROUTER_API_KEY`,
+or `review_provider: claude` to use Claude Code with `CLAUDE_CODE_OAUTH_TOKEN`. A calling repo
+changes only its `with:` and `secrets:` blocks:
 
 ```yaml
     with:
       gate_ref: v1
-      review_provider: openrouter
+      review_provider: google
     secrets:
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
 ```
 
 T1/T2 still post inline findings and one summary comment; T3 still runs two passes and posts only
-what they agree on. The OpenRouter review runs Claude Code CLI pointed at OpenRouter with read,
-grep and glob tools only (no edit, write or bash), a temporary home, and repository agent
-instructions (`CLAUDE.md`, `AGENTS.md`, `.claude`, `.mcp.json`) removed before it runs. Only the
-review and fix agent steps receive `OPENROUTER_API_KEY` (never a GitHub token). A missing key skips the review
-with a notice; a crash or an empty or unreadable answer fails the job. With blocking findings on
-the head commit, the `fix` job runs the same fix prompt with `google/gemini-4-neon` through Claude
-Code CLI pointed at OpenRouter with the same tool permissions as the Claude fix agent; `push-fix`
-pushes the verified commit and the gate re-runs.
+what they agree on. The Antigravity review and fix agent run with a temporary home and repository
+agent instructions (`CLAUDE.md`, `AGENTS.md`, `.claude`, `.mcp.json`) removed before they run.
+The review gets read-only permissions (no write, command or network tools); the fix agent gets
+workspace writes and the repo test/git commands. Only the review and fix agent steps receive
+`ANTIGRAVITY_OAUTH_TOKEN` (never a GitHub token). A missing token skips the review with a notice;
+a crash or an empty or unreadable answer fails the job. With blocking findings on the head
+commit, the `fix` job runs the same fix prompt through the selected provider; `push-fix` pushes
+the verified commit and the gate re-runs.
 
 ### Per-repository policy
 

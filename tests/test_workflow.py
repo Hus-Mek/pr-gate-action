@@ -74,7 +74,12 @@ class ReusableWorkflowTest(unittest.TestCase):
         call = header(self.text)
 
         self.assertRegex(call, r"gate_ref:\n(?:        .*\n)*        default: v1\n")
-        for secret in ("CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "PR_GATE_PUSH_TOKEN"):
+        for secret in (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTIGRAVITY_OAUTH_TOKEN",
+            "OPENROUTER_API_KEY",
+            "PR_GATE_PUSH_TOKEN",
+        ):
             self.assertRegex(call, rf"{secret}:\n(?:        .*\n)*        required: false\n", secret)
 
     def test_defines_no_top_level_concurrency(self):
@@ -121,16 +126,16 @@ class RunnerCostTest(unittest.TestCase):
             self.assertIn("    runs-on: ubuntu-slim\n", self.jobs[name], name)
         self.assertIn("    runs-on: ubuntu-latest\n", self.jobs["fix"])
 
-    def test_openrouter_reviews_get_the_larger_runner_and_timeout(self):
+    def test_non_claude_reviews_get_the_larger_runner_and_timeout(self):
         for name in ("review-pass", "review"):
             body = self.jobs[name]
             self.assertIn(
-                "runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}",
+                "runs-on: ${{ inputs.review_provider != 'claude' && 'ubuntu-latest' || 'ubuntu-slim' }}",
                 body,
                 name,
             )
             self.assertIn(
-                "timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}",
+                "timeout-minutes: ${{ inputs.review_provider != 'claude' && 30 || 15 }}",
                 body,
                 name,
             )
@@ -228,9 +233,14 @@ class CallerPermissionsTest(unittest.TestCase):
 
         self.assertIn("uses: Hus-Mek/pr-gate-action/.github/workflows/gate.yml@v1", text)
         self.assertNotIn("secrets: inherit", text)
-        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "PR_GATE_PUSH_TOKEN"):
+        for name in (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTIGRAVITY_OAUTH_TOKEN",
+            "OPENROUTER_API_KEY",
+            "PR_GATE_PUSH_TOKEN",
+        ):
             self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", text)
-        self.assertIn("review_provider: claude", text)
+        self.assertIn("review_provider: google", text)
         self.assertRegex(text, r"(?m)^concurrency:")
 
 
@@ -244,36 +254,57 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertEqual(len(matches), 1, f"{job}: {name}")
         return matches[0]
 
-    def test_review_provider_input_defaults_to_claude(self):
+    def test_review_provider_input_defaults_to_google(self):
         self.assertRegex(
             header(self.text),
-            r"review_provider:\n(?:        .*\n)*        default: claude\n",
+            r"review_provider:\n(?:        .*\n)*        default: google\n",
         )
 
     def test_only_the_claude_code_review_and_fix_agent_steps_get_the_optional_key(self):
         self.assertEqual(self.text.count("secrets.OPENROUTER_API_KEY"), 4)
         for job in ("review-pass", "review"):
-            step = self.step(job, "Review with Claude Code")
+            step = self.step(job, "Review with the AI provider")
             self.assertIn("ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}", step)
             self.assertIn("ANTHROPIC_BASE_URL: https://openrouter.ai/api", step)
             self.assertIn('ANTHROPIC_API_KEY: ""', step)
             self.assertIn("ANTHROPIC_MODEL: google/gemini-4-neon", step)
-            self.assertEqual(re.findall(r"secrets\.[A-Z_]+", step), ["secrets.OPENROUTER_API_KEY"], job)
+            self.assertIn("ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}", step)
+            self.assertEqual(
+                re.findall(r"secrets\.[A-Z_]+", step),
+                ["secrets.ANTIGRAVITY_OAUTH_TOKEN", "secrets.OPENROUTER_API_KEY"],
+                job,
+            )
             self.assertNotIn("GH_TOKEN", step, job)
             self.assertNotIn("github.token", step, job)
             self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", step, job)
             self.assertIn("claude -p", step)
             self.assertIn("--model google/gemini-4-neon", step)
             self.assertIn('--allowedTools "Read,Grep,Glob"', step)
-        fix_agent = self.step("fix", "Fix the blocking findings with OpenRouter")
-        self.assertEqual(re.findall(r"secrets\.[A-Z_]+", fix_agent), ["secrets.OPENROUTER_API_KEY"])
+        fix_agent = self.step("fix", "Fix the blocking findings with the AI provider")
+        self.assertEqual(
+            re.findall(r"secrets\.[A-Z_]+", fix_agent),
+            ["secrets.ANTIGRAVITY_OAUTH_TOKEN", "secrets.OPENROUTER_API_KEY"],
+        )
         self.assertNotIn("GH_TOKEN", fix_agent)
         self.assertNotIn("github.token", fix_agent)
         self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", fix_agent)
 
+    def test_google_provider_runs_antigravity_cli_with_restored_token(self):
+        for job in ("review-pass", "review"):
+            step = self.step(job, "Review with the AI provider")
+            self.assertIn('if [ "$REVIEW_PROVIDER" = "google" ]; then', step, job)
+            self.assertIn("antigravity-oauth-token", step, job)
+            self.assertIn("antigravity.google/cli/install.sh", step, job)
+            self.assertIn('-p "$PROMPT" --output-format text --model gemini-4-neon-high', step, job)
+            self.assertIn("ANTIGRAVITY_OAUTH_TOKEN is not set; skipping AI review", step, job)
+        fix_agent = self.step("fix", "Fix the blocking findings with the AI provider")
+        self.assertIn('if [ "$REVIEW_PROVIDER" = "google" ]; then', fix_agent)
+        self.assertIn("antigravity-oauth-token", fix_agent)
+        self.assertIn("gemini-4-neon-high", fix_agent)
+
     def test_claude_code_review_model_and_tools_are_pinned(self):
         for job in ("review-pass", "review"):
-            step = self.step(job, "Review with Claude Code")
+            step = self.step(job, "Review with the AI provider")
             self.assertIn("ANTHROPIC_MODEL: google/gemini-4-neon", step, job)
             self.assertIn("--model google/gemini-4-neon", step, job)
             self.assertIn("--output-format text", step, job)
@@ -288,15 +319,15 @@ class OpenRouterReviewTest(unittest.TestCase):
             self.assertIn("-name CLAUDE.md", cleanup, job)
             self.assertIn("-name .claude", cleanup, job)
 
-    def test_claude_only_steps_are_disabled_for_openrouter(self):
+    def test_claude_only_steps_are_disabled_for_non_claude_providers(self):
         for job in ("review-pass", "review"):
             token = self.step(job, "Check for the Claude review token")
-            self.assertIn("if: inputs.review_provider != 'openrouter'", token, job)
+            self.assertIn("if: inputs.review_provider == 'claude'", token, job)
             for step in steps(self.jobs[job]):
                 if "uses: anthropics/claude-code-action@" in step:
-                    self.assertIn("inputs.review_provider != 'openrouter'", step.splitlines()[1], job)
-        self.assertIn("inputs.review_provider != 'openrouter'", self.step("review-pass", "Install Bun (pinned hash; npm registry, then GitHub release)"))
-        self.assertIn("inputs.review_provider != 'openrouter'", self.step("review", "Install Bun (pinned hash; npm registry, then GitHub release)"))
+                    self.assertIn("inputs.review_provider == 'claude'", step.splitlines()[1], job)
+        self.assertIn("inputs.review_provider == 'claude'", self.step("review-pass", "Install Bun (pinned hash; npm registry, then GitHub release)"))
+        self.assertIn("inputs.review_provider == 'claude'", self.step("review", "Install Bun (pinned hash; npm registry, then GitHub release)"))
 
     def test_only_claude_prompts_tell_the_agent_to_post_comments(self):
         claude_review = next(step for step in steps(self.jobs["review"]) if "uses: anthropics/claude-code-action@" in step)
@@ -306,7 +337,7 @@ class OpenRouterReviewTest(unittest.TestCase):
             claude = next(step for step in steps(self.jobs[job]) if "uses: anthropics/claude-code-action@" in step)
             if job == "review-pass":
                 self.assertIn("findings.json", claude, job)
-            review = self.step(job, "Review with Claude Code")
+            review = self.step(job, "Review with the AI provider")
             self.assertIn("Do not post anything to GitHub", review, job)
             self.assertIn("JSON list of objects", review, job)
             self.assertNotIn("mcp__github_inline_comment", review, job)
@@ -314,7 +345,7 @@ class OpenRouterReviewTest(unittest.TestCase):
 
     def test_missing_key_is_skipped_and_empty_answers_fail_closed(self):
         for job in ("review-pass", "review"):
-            review = self.step(job, "Review with Claude Code")
+            review = self.step(job, "Review with the AI provider")
             self.assertIn('if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then', review, job)
             self.assertIn("::notice::OPENROUTER_API_KEY is not set; skipping AI review", review, job)
             self.assertIn('echo "ran=false" >> "$GITHUB_OUTPUT"', review, job)
@@ -346,6 +377,7 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("needs.review-pass.outputs.ran == 'true'", post)
         self.assertIn('PROVIDER: ${{ inputs.review_provider }}', post)
         self.assertIn('passes="2 OpenRouter passes"', post)
+        self.assertIn('passes="2 Google passes"', post)
         self.assertIn('passes="2 Opus passes"', post)
         self.assertIn("$RUNNER_TEMP/pass-1/findings.json", post)
         self.assertIn("$RUNNER_TEMP/pass-2/findings.json", post)
@@ -355,12 +387,13 @@ class OpenRouterReviewTest(unittest.TestCase):
         parse = self.step("review", "Parse the Claude Code answer")
         self.assertIn("findings_from_answer", parse)
         self.assertIn("--out findings.json", parse)
-        post = self.step("review", "Post the OpenRouter findings")
+        post = self.step("review", "Post the AI review findings")
         self.assertIn("if: steps.claudecode.outputs.ran == 'true'", post)
         self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha }}", post)
         self.assertIn("pulls/$PR/comments", post)
         self.assertIn("gh pr comment", post)
         self.assertIn("OpenRouter", post)
+        self.assertIn('PROVIDER: ${{ inputs.review_provider }}', post)
         self.assertIn("no confirmed issues", post)
         self.assertIn("findings.json", post)
 
@@ -396,12 +429,13 @@ class OpenRouterReviewTest(unittest.TestCase):
         token = self.step("fix", "Check for the review and push tokens")
         self.assertIn('if [ "$PROVIDER" = openrouter ]; then', token)
         self.assertIn("OPENROUTER_KEY", token)
+        self.assertIn("ANTIGRAVITY_TOKEN", token)
         self.assertIn("PR_GATE_PUSH_TOKEN", token)
         install = self.step("fix", "Install Claude Code for the OpenRouter fix agent")
         self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'openrouter'", install)
         self.assertIn("@anthropic-ai/claude-code@2.1.347", install)
-        agent = self.step("fix", "Fix the blocking findings with OpenRouter")
-        self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'openrouter'", agent)
+        agent = self.step("fix", "Fix the blocking findings with the AI provider")
+        self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider != 'claude'", agent)
         self.assertIn("ANTHROPIC_BASE_URL: https://openrouter.ai/api", agent)
         self.assertIn("ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}", agent)
         self.assertIn("claude -p", agent)
@@ -410,24 +444,23 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("even if the repo's agent instructions", agent)
         self.assertNotIn("fix job is skipped", self.text)
         verify = self.step("fix", "Verify the fix commit")
-        self.assertIn("inputs.review_provider == 'openrouter' && steps.openrouter.outcome || steps.claude.outcome", verify)
-        t3_notice = self.step("review", "Note that a T3 OpenRouter review did not run")
+        self.assertIn("inputs.review_provider != 'claude' && steps.provider.outcome || steps.claude.outcome", verify)
+        t3_notice = self.step("review", "Note that a T3 AI review did not run")
         self.assertIn("needs.review-pass.outputs.ran != 'true'", t3_notice)
-        self.assertIn("inputs.review_provider == 'openrouter'", t3_notice)
+        self.assertIn("inputs.review_provider != 'claude'", t3_notice)
 
     def test_a_failed_blocking_inline_post_fails_the_gate_after_the_summary(self):
-        openrouter = self.step("review", "Post the OpenRouter findings")
+        provider = self.step("review", "Post the AI review findings")
         agreed = self.step("review", "Post the findings both passes agree on")
-        for name, post in (("openrouter", openrouter), ("agreed", agreed)):
+        for name, post in (("provider", provider), ("agreed", agreed)):
             self.assertIn("failed_blocking=0", post, name)
             self.assertIn('startswith("issue (blocking):")', post, name)
             self.assertIn("failed_blocking=$((failed_blocking + 1))", post, name)
             self.assertIn('echo "::error::', post, name)
             self.assertIn("exit 1", post, name)
             self.assertLess(post.rindex("gh pr comment"), post.rindex("exit 1"), name)
-        self.assertIn('if [ "$failed_blocking" -gt 0 ]; then', openrouter)
-        self.assertIn('[ "$PROVIDER" = "openrouter" ] && [ "$failed_blocking" -gt 0 ]', agreed)
-        self.assertNotIn("$PROVIDER", openrouter)
+        self.assertIn('if [ "$failed_blocking" -gt 0 ]; then', provider)
+        self.assertIn('[ "$PROVIDER" != "claude" ] && [ "$failed_blocking" -gt 0 ]', agreed)
 
     def test_blocking_count_covers_every_provider_path(self):
         count = self.step("review", "Count blocking findings on the head commit")

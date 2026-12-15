@@ -18,8 +18,9 @@ jobs:
     uses: Hus-Mek/pr-gate-action/.github/workflows/gate.yml@v1
     with:
       gate_ref: v1
-      review_provider: claude # optional; set to openrouter to use OpenRouter
+      review_provider: google # optional; google (default, Antigravity CLI), claude, or openrouter
     secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }} # required for google
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }} # optional; required for claude
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }} # optional; required for openrouter
       PR_GATE_PUSH_TOKEN: ${{ secrets.PR_GATE_PUSH_TOKEN }}
