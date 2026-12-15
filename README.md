@@ -76,7 +76,7 @@ jobs:
     uses: Hus-Mek/pr-gate-action/.github/workflows/gate.yml@v1
     with:
       gate_ref: v1
-      review_provider: claude # optional; set to openrouter for DeepSeek via OpenRouter
+      review_provider: claude # optional; set to openrouter for Gemini 4 Neon via OpenRouter
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }} # optional; needed when review_provider is openrouter
@@ -120,7 +120,7 @@ Pull requests from forks do not receive secrets, so they get `attribution` and `
 ### Review provider
 
 `review_provider` defaults to `claude`. Set it to `openrouter` to run the same review prompts on
-OpenCode (`opencode-ai@1.18.31`) with the model `openrouter/deepseek/deepseek-v4.1-flash-1214`
+Claude Code CLI (`@anthropic-ai/claude-code@2.1.347`) with the model `google/gemini-4-neon`
 and pass `OPENROUTER_API_KEY` in `secrets:`. A calling repo changes only its `with:` and `secrets:`
 blocks:
 
@@ -133,15 +133,14 @@ blocks:
 ```
 
 T1/T2 still post inline findings and one summary comment; T3 still runs two passes and posts only
-what they agree on. The OpenCode review config is injected through `OPENCODE_CONFIG_CONTENT`:
-edit, bash, webfetch, websearch, task and external folders are denied, while read, grep and glob
-are allowed; sharing is disabled and `data_collection` is denied. Repository OpenCode config,
-plugins and agent instructions are removed before the review runs, and only the OpenCode step
-receives `OPENROUTER_API_KEY` (never a GitHub token). A missing key skips the review with a
-notice; a crash or an empty or unreadable answer fails the job. With blocking findings on the
-head commit, the `fix` job runs the same fix prompt on DeepSeek through Claude Code CLI
-(`@anthropic-ai/claude-code@2.1.347`) pointed at OpenRouter, with the same tool permissions as the
-Claude fix agent; `push-fix` pushes the verified commit and the gate re-runs.
+what they agree on. The OpenRouter review runs Claude Code CLI pointed at OpenRouter with read,
+grep and glob tools only (no edit, write or bash), a temporary home, and repository agent
+instructions (`CLAUDE.md`, `AGENTS.md`, `.claude`, `.mcp.json`) removed before it runs. Only the
+review and fix agent steps receive `OPENROUTER_API_KEY` (never a GitHub token). A missing key skips the review
+with a notice; a crash or an empty or unreadable answer fails the job. With blocking findings on
+the head commit, the `fix` job runs the same fix prompt with `google/gemini-4-neon` through Claude
+Code CLI pointed at OpenRouter with the same tool permissions as the Claude fix agent; `push-fix`
+pushes the verified commit and the gate re-runs.
 
 ### Per-repository policy
 
@@ -164,6 +163,6 @@ actionlint .github/workflows/gate.yml .github/workflows/test.yml examples/caller
 | `gate/risk-policy.toml` | Default risk policy. |
 | `gate/check_attribution.py` | Attribution check for a commit range and the PR body. |
 | `gate/agree.py` | Agreement filter for the two T3 passes. |
-| `gate/findings_from_answer.py` | Reads the OpenCode review answer into `findings.json`. |
+| `gate/findings_from_answer.py` | Reads the OpenRouter review answer into `findings.json`. |
 | `tools/review_loop.py` | Fix-round counting, fix verification, and a local `status` command. |
 | `.github/workflows/gate.yml` | The reusable workflow. |

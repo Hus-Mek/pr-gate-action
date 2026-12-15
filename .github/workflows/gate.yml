@@ -211,11 +211,11 @@ jobs:
   review-pass:
     needs: classify
     if: needs.classify.outputs.tier == '3' && github.event.pull_request.draft == false
-    # OpenRouter reviews read a large diff through OpenCode and can pass the slim job's 15-minute cap.
+    # OpenRouter reviews read a large diff through Claude Code and can pass the slim job's 15-minute cap.
     runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}
     timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}
     outputs:
-      ran: ${{ steps.opencode.outputs.ran }}
+      ran: ${{ steps.claudecode.outputs.ran }}
     strategy:
       fail-fast: false
       matrix:
@@ -241,16 +241,16 @@ jobs:
       - name: Remove any findings.json the PR itself carries
         if: inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true'
         run: rm -f findings.json
-      - name: Install OpenCode
+      - name: Install Claude Code
         if: inputs.review_provider == 'openrouter'
         run: |
-          dir="$RUNNER_TEMP/opencode-npm"
+          dir="$RUNNER_TEMP/claude-npm"
           rm -rf "$dir"
           mkdir -p "$dir"
           cd "$dir"
-          npm install --global --no-fund --no-audit opencode-ai@1.18.31
-          opencode --version
-      - name: Prepare the PR diff for OpenCode
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347
+          claude --version
+      - name: Prepare the PR diff for Claude Code
         if: inputs.review_provider == 'openrouter'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -259,11 +259,11 @@ jobs:
           rm -rf .pr-gate-input
           mkdir .pr-gate-input
           gh pr diff "$PR" > .pr-gate-input/diff.patch
-      - name: Remove repository OpenCode config and agent instructions
+      - name: Remove repository agent config and instructions
         if: inputs.review_provider == 'openrouter'
         run: |
           find . -path ./.git -prune -o \
-            \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode \) \
+            \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode -o -name .claude -o -name .mcp.json \) \
             -prune -exec rm -rf -- {} +
       - name: Install Bun (pinned hash; npm registry, then GitHub release)
         id: bun
@@ -337,55 +337,19 @@ jobs:
             --model claude-opus-5-5
             --max-turns 60
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob,Write"
-      - name: Review with OpenCode
-        id: opencode
+      - name: Review with Claude Code
+        id: claudecode
         if: inputs.review_provider == 'openrouter'
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENCODE_CONFIG_CONTENT: |
-            {
-              "$schema": "https://opencode.ai/config.json",
-              "model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
-              "small_model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
-              "share": "disabled",
-              "autoupdate": false,
-              "provider": {
-                "openrouter": {
-                  "npm": "@ai-sdk/openai-compatible",
-                  "name": "OpenRouter",
-                  "options": {
-                    "baseURL": "https://openrouter.ai/api/v1",
-                    "apiKey": "{env:OPENROUTER_API_KEY}"
-                  },
-                  "models": {
-                    "deepseek/deepseek-v4.1-flash-1214": {
-                      "name": "DeepSeek V4.1 Flash 1214",
-                      "tool_call": true,
-                      "limit": {"context": 1048576, "output": 65536},
-                      "options": {"provider": {"data_collection": "deny"}}
-                    }
-                  }
-                }
-              },
-              "permission": {
-                "*": "deny",
-                "read": "allow",
-                "grep": "allow",
-                "glob": "allow",
-                "edit": "deny",
-                "write": "deny",
-                "bash": "deny",
-                "webfetch": "deny",
-                "websearch": "deny",
-                "task": "deny",
-                "external_directory": "deny"
-              }
-            }
-          HOME: ${{ runner.temp }}/opencode-home
-          XDG_CONFIG_HOME: ${{ runner.temp }}/opencode-home/.config
-          XDG_DATA_HOME: ${{ runner.temp }}/opencode-home/.local/share
-          XDG_CACHE_HOME: ${{ runner.temp }}/opencode-home/.cache
-          XDG_STATE_HOME: ${{ runner.temp }}/opencode-home/.local/state
+          ANTHROPIC_BASE_URL: https://openrouter.ai/api
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ""
+          ANTHROPIC_MODEL: google/gemini-4-neon
+          HOME: ${{ runner.temp }}/claude-home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/claude-home/.config
+          XDG_DATA_HOME: ${{ runner.temp }}/claude-home/.local/share
+          XDG_CACHE_HOME: ${{ runner.temp }}/claude-home/.cache
+          XDG_STATE_HOME: ${{ runner.temp }}/claude-home/.local/state
           PROMPT: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
@@ -424,17 +388,18 @@ jobs:
 
             Silence beats noise: include nothing you have not verified.
         run: |
-          if [ -z "$OPENROUTER_API_KEY" ]; then
+          if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
             echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
             echo "ran=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
-          opencode run --pure --model openrouter/deepseek/deepseek-v4.1-flash-1214 "$PROMPT" \
-            > "$RUNNER_TEMP/opencode-answer.txt"
+          claude -p "$PROMPT" --output-format text --model google/gemini-4-neon --max-turns 60 \
+            --allowedTools "Read,Grep,Glob" \
+            > "$RUNNER_TEMP/claude-answer.txt"
           echo "ran=true" >> "$GITHUB_OUTPUT"
       - name: Check out the gate scripts
-        if: steps.opencode.outputs.ran == 'true'
+        if: steps.claudecode.outputs.ran == 'true'
         uses: actions/checkout@v4
         with:
           repository: Hus-Mek/pr-gate-action
@@ -443,7 +408,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Install the gate scripts and the base branch's policy
-        if: steps.opencode.outputs.ran == 'true'
+        if: steps.claudecode.outputs.ran == 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ github.token }}
@@ -474,13 +439,13 @@ jobs:
           # Leave the workspace as the caller's checkout had it, so nothing later sees the gate source.
           rm -rf "$src"
           git checkout -q HEAD -- "$src" 2>/dev/null || true
-      - name: Parse the OpenCode answer
-        if: steps.opencode.outputs.ran == 'true'
+      - name: Parse the Claude Code answer
+        if: steps.claudecode.outputs.ran == 'true'
         run: |
-          python3 "$RUNNER_TEMP/gate/findings_from_answer" "$RUNNER_TEMP/opencode-answer.txt" \
+          python3 "$RUNNER_TEMP/gate/findings_from_answer" "$RUNNER_TEMP/claude-answer.txt" \
             --out findings.json
       - name: Require findings.json
-        if: steps.token.outputs.present == 'true' || steps.opencode.outputs.ran == 'true'
+        if: steps.token.outputs.present == 'true' || steps.claudecode.outputs.ran == 'true'
         env:
           PASS: ${{ matrix.pass }}
         run: |
@@ -493,7 +458,7 @@ jobs:
           fi
           echo "pass $PASS: $(jq length findings.json) findings"
       - uses: actions/upload-artifact@v4
-        if: steps.token.outputs.present == 'true' || steps.opencode.outputs.ran == 'true'
+        if: steps.token.outputs.present == 'true' || steps.claudecode.outputs.ran == 'true'
         with:
           name: findings-pass-${{ matrix.pass }}
           path: findings.json
@@ -507,7 +472,7 @@ jobs:
     if: >-
       !cancelled() && needs.classify.result == 'success' &&
       needs.classify.outputs.tier != '0' && github.event.pull_request.draft == false
-    # OpenRouter reviews read a large diff through OpenCode and can pass the slim job's 15-minute cap.
+    # OpenRouter reviews read a large diff through Claude Code and can pass the slim job's 15-minute cap.
     runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}
     timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}
     permissions:
@@ -610,16 +575,16 @@ jobs:
             --model ${{ env.TIER == '2' && 'claude-opus-5-5' || 'claude-sonnet-5-5' }}
             --max-turns 60
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
-      - name: Install OpenCode
+      - name: Install Claude Code
         if: inputs.review_provider == 'openrouter' && env.TIER != '3'
         run: |
-          dir="$RUNNER_TEMP/opencode-npm"
+          dir="$RUNNER_TEMP/claude-npm"
           rm -rf "$dir"
           mkdir -p "$dir"
           cd "$dir"
-          npm install --global --no-fund --no-audit opencode-ai@1.18.31
-          opencode --version
-      - name: Prepare the PR diff for OpenCode
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347
+          claude --version
+      - name: Prepare the PR diff for Claude Code
         if: inputs.review_provider == 'openrouter' && env.TIER != '3'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -628,62 +593,25 @@ jobs:
           rm -rf .pr-gate-input
           mkdir .pr-gate-input
           gh pr diff "$PR" > .pr-gate-input/diff.patch
-      - name: Remove repository OpenCode config and agent instructions
+      - name: Remove repository agent config and instructions
         if: inputs.review_provider == 'openrouter' && env.TIER != '3'
         run: |
           find . -path ./.git -prune -o \
-            \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode \) \
+            \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode -o -name .claude -o -name .mcp.json \) \
             -prune -exec rm -rf -- {} +
-      - name: Review with OpenCode
-        id: opencode
+      - name: Review with Claude Code
+        id: claudecode
         if: inputs.review_provider == 'openrouter' && env.TIER != '3'
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENCODE_CONFIG_CONTENT: |
-            {
-              "$schema": "https://opencode.ai/config.json",
-              "model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
-              "small_model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
-              "share": "disabled",
-              "autoupdate": false,
-              "provider": {
-                "openrouter": {
-                  "npm": "@ai-sdk/openai-compatible",
-                  "name": "OpenRouter",
-                  "options": {
-                    "baseURL": "https://openrouter.ai/api/v1",
-                    "apiKey": "{env:OPENROUTER_API_KEY}"
-                  },
-                  "models": {
-                    "deepseek/deepseek-v4.1-flash-1214": {
-                      "name": "DeepSeek V4.1 Flash 1214",
-                      "tool_call": true,
-                      "limit": {"context": 1048576, "output": 65536},
-                      "options": {"provider": {"data_collection": "deny"}}
-                    }
-                  }
-                }
-              },
-              "permission": {
-                "*": "deny",
-                "read": "allow",
-                "grep": "allow",
-                "glob": "allow",
-                "edit": "deny",
-                "write": "deny",
-                "bash": "deny",
-                "webfetch": "deny",
-                "websearch": "deny",
-                "task": "deny",
-                "external_directory": "deny"
-              }
-            }
-          HOME: ${{ runner.temp }}/opencode-home
-          XDG_CONFIG_HOME: ${{ runner.temp }}/opencode-home/.config
-          XDG_DATA_HOME: ${{ runner.temp }}/opencode-home/.local/share
-          XDG_CACHE_HOME: ${{ runner.temp }}/opencode-home/.cache
-          XDG_STATE_HOME: ${{ runner.temp }}/opencode-home/.local/state
-          TIER: ${{ needs.classify.outputs.tier }}
+          ANTHROPIC_BASE_URL: https://openrouter.ai/api
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ""
+          ANTHROPIC_MODEL: google/gemini-4-neon
+          HOME: ${{ runner.temp }}/claude-home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/claude-home/.config
+          XDG_DATA_HOME: ${{ runner.temp }}/claude-home/.local/share
+          XDG_CACHE_HOME: ${{ runner.temp }}/claude-home/.cache
+          XDG_STATE_HOME: ${{ runner.temp }}/claude-home/.local/state
           PROMPT: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
@@ -728,14 +656,15 @@ jobs:
 
             Silence beats noise: include nothing you have not verified.
         run: |
-          if [ -z "$OPENROUTER_API_KEY" ]; then
+          if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
             echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
             echo "ran=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
-          opencode run --pure --model openrouter/deepseek/deepseek-v4.1-flash-1214 "$PROMPT" \
-            > "$RUNNER_TEMP/opencode-answer.txt"
+          claude -p "$PROMPT" --output-format text --model google/gemini-4-neon --max-turns 60 \
+            --allowedTools "Read,Grep,Glob" \
+            > "$RUNNER_TEMP/claude-answer.txt"
           echo "ran=true" >> "$GITHUB_OUTPUT"
       - name: Require both T3 review passes
         if: >-
@@ -767,7 +696,7 @@ jobs:
         if: >-
           (env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
           (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))) ||
-          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.opencode.outputs.ran == 'true')
+          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.claudecode.outputs.ran == 'true')
         uses: actions/checkout@v4
         with:
           repository: Hus-Mek/pr-gate-action
@@ -779,7 +708,7 @@ jobs:
         if: >-
           (env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
           (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))) ||
-          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.opencode.outputs.ran == 'true')
+          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.claudecode.outputs.ran == 'true')
         env:
           BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ github.token }}
@@ -859,13 +788,13 @@ jobs:
             echo "::error::$failed_blocking blocking finding(s) could not be posted inline; the gate fails so they cannot go unseen."
             exit 1
           fi
-      - name: Parse the OpenCode answer
-        if: steps.opencode.outputs.ran == 'true'
+      - name: Parse the Claude Code answer
+        if: steps.claudecode.outputs.ran == 'true'
         run: |
-          python3 "$RUNNER_TEMP/gate/findings_from_answer" "$RUNNER_TEMP/opencode-answer.txt" \
+          python3 "$RUNNER_TEMP/gate/findings_from_answer" "$RUNNER_TEMP/claude-answer.txt" \
             --out findings.json
       - name: Post the OpenRouter findings
-        if: steps.opencode.outputs.ran == 'true'
+        if: steps.claudecode.outputs.ran == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -912,7 +841,7 @@ jobs:
       - name: Count blocking findings on the head commit
         id: blocking
         if: >-
-          steps.token.outputs.present == 'true' || steps.opencode.outputs.ran == 'true' ||
+          steps.token.outputs.present == 'true' || steps.claudecode.outputs.ran == 'true' ||
           (env.TIER == '3' && inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1166,7 +1095,7 @@ jobs:
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ""
-          ANTHROPIC_MODEL: deepseek/deepseek-v4.1-flash-1214
+          ANTHROPIC_MODEL: google/gemini-4-neon
           HOME: ${{ runner.temp }}/claude-fix-home
           XDG_CONFIG_HOME: ${{ runner.temp }}/claude-fix-home/.config
           XDG_DATA_HOME: ${{ runner.temp }}/claude-fix-home/.local/share
@@ -1199,7 +1128,7 @@ jobs:
             8. Do not push.
         run: |
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
-          claude -p "$PROMPT" --model deepseek/deepseek-v4.1-flash-1214 --max-turns 60 \
+          claude -p "$PROMPT" --model google/gemini-4-neon --max-turns 60 \
             --allowedTools "Read,Edit,Write,Grep,Glob,Bash(git add:*),Bash(git commit:*),Bash(git diff:*),Bash(git status:*),Bash(uv run pytest:*),Bash(uv run python -m pytest:*),Bash(python -m pytest:*),Bash(python -m unittest:*),Bash(python3 -m pytest:*),Bash(python3 -m unittest:*),Bash(npm test:*)" \
             > "$RUNNER_TEMP/openrouter-fix.log" 2>&1
       - name: Verify the fix commit
