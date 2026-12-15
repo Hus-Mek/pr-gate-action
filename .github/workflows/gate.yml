@@ -405,11 +405,17 @@ jobs:
             chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
+            SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
+              '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
             "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model gemini-4-neon-high \
               --json-schema "$SCHEMA" \
-              --settings '{"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}' \
+              --settings "$SETTINGS" \
               > "$RUNNER_TEMP/agy-answer.json"
-            jq -ce '.structured_output.findings // empty' "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"
+            if ! jq -ce '(.structured_output.findings? // ((.response // "") | fromjson? | (if type == "array" then . else .findings? end)) // empty)' \
+              "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"; then
+              jq -c '{status,error,response_type:(.response|type),response_head:(.response//""|tostring|.[0:500])}' "$RUNNER_TEMP/agy-answer.json" >&2
+              exit 1
+            fi
           else
             if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
               echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
@@ -693,11 +699,17 @@ jobs:
             chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
+            SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
+              '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
             "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model gemini-4-neon-high \
               --json-schema "$SCHEMA" \
-              --settings '{"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}' \
+              --settings "$SETTINGS" \
               > "$RUNNER_TEMP/agy-answer.json"
-            jq -ce '.structured_output.findings // empty' "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"
+            if ! jq -ce '(.structured_output.findings? // ((.response // "") | fromjson? | (if type == "array" then . else .findings? end)) // empty)' \
+              "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"; then
+              jq -c '{status,error,response_type:(.response|type),response_head:(.response//""|tostring|.[0:500])}' "$RUNNER_TEMP/agy-answer.json" >&2
+              exit 1
+            fi
           else
             if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
               echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
@@ -1186,8 +1198,10 @@ jobs:
             printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash >> "$RUNNER_TEMP/provider-fix.log" 2>&1
+            SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
+              '{permissions:{allow:["read_file(*)","write_file(*)","command(git)","command(uv)","command(pytest)","command(python -m pytest)","command(python -m unittest)","command(python3 -m pytest)","command(python3 -m unittest)","command(npm test)"],deny:["read_file(" + $token + ")","read_url(*)","execute_url(*)","mcp(*)"]}}')
             "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
-              --settings '{"permissions":{"allow":["write_file(*)","command(git)","command(uv)","command(pytest)","command(python -m pytest)","command(python -m unittest)","command(python3 -m pytest)","command(python3 -m unittest)","command(npm test)"],"deny":["read_url(*)","execute_url(*)","mcp(*)"]}}' \
+              --settings "$SETTINGS" \
               >> "$RUNNER_TEMP/provider-fix.log" 2>&1
           else
             claude -p "$PROMPT" --model google/gemini-4-neon --max-turns 60 \
