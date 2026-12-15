@@ -369,6 +369,21 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("needs.review-pass.outputs.ran == 'true'", install_review)
         self.assertIn("steps.token.outputs.present == 'true'", install_review)
 
+    def test_base_branch_fetch_falls_back_to_an_unpersisted_token(self):
+        install = "Install the gate scripts and the base branch's policy"
+        plain = 'git fetch -q --depth=1 origin "$BASE_REF"'
+        fallback = 'git fetch -q --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BASE_REF"'
+        for job in ("review-pass", "review"):
+            step = self.step(job, install)
+            self.assertIn("GH_TOKEN: ${{ github.token }}", step, job)
+            self.assertIn(plain, step, job)
+            self.assertIn(fallback, step, job)
+            self.assertLess(step.index(plain), step.index(fallback), job)
+        for job in ("classify", "fix"):
+            step = self.step(job, install)
+            self.assertNotIn("GH_TOKEN", step, job)
+            self.assertNotIn("x-access-token", step, job)
+
     def test_fix_job_is_skipped_for_openrouter_with_a_notice(self):
         self.assertIn("inputs.review_provider != 'openrouter'", self.jobs["fix"].split("    runs-on:", 1)[0])
         notice = self.step("review", "Note that the fix job is skipped on OpenRouter")
