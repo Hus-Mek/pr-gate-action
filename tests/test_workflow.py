@@ -117,9 +117,23 @@ class RunnerCostTest(unittest.TestCase):
         self.jobs = jobs(WORKFLOW.read_text(encoding="utf-8"))
 
     def test_short_jobs_run_on_slim_and_the_long_agent_job_does_not(self):
-        for name in ("attribution", "classify", "review-pass", "review", "push-fix"):
+        for name in ("attribution", "classify", "push-fix"):
             self.assertIn("    runs-on: ubuntu-slim\n", self.jobs[name], name)
         self.assertIn("    runs-on: ubuntu-latest\n", self.jobs["fix"])
+
+    def test_openrouter_reviews_get_the_larger_runner_and_timeout(self):
+        for name in ("review-pass", "review"):
+            body = self.jobs[name]
+            self.assertIn(
+                "runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}",
+                body,
+                name,
+            )
+            self.assertIn(
+                "timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}",
+                body,
+                name,
+            )
 
     def test_slim_jobs_time_out_within_the_slim_job_cap(self):
         # ubuntu-slim stops any job at 15 minutes; a larger timeout-minutes would only mislead.
