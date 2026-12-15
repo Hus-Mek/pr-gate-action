@@ -64,9 +64,8 @@ class ExtractFindingsTest(unittest.TestCase):
 
     def test_empty_or_unreadable_answers_fail(self):
         for text in ("", "   \n", "No JSON here", '{"findings": []}', '[{"path": "a.py"}]'):
-            with self.subTest(text=text):
-                with self.assertRaises(ValueError):
-                    extract_findings(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                extract_findings(text)
 
     def test_cli_writes_findings_or_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,6 +77,7 @@ class ExtractFindingsTest(unittest.TestCase):
                 [sys.executable, str(SCRIPT), str(answer), "--out", str(out)],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(json.loads(out.read_text(encoding="utf-8")), [FINDING])
@@ -87,6 +87,7 @@ class ExtractFindingsTest(unittest.TestCase):
                 [sys.executable, str(SCRIPT), str(answer), "--out", str(out)],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("::error::", failed.stderr)

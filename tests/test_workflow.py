@@ -292,11 +292,11 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("inputs.review_provider != 'openrouter'", self.step("review", "Install Bun (pinned hash; npm registry, then GitHub release)"))
 
     def test_only_claude_prompts_tell_the_agent_to_post_comments(self):
-        claude_review = [step for step in steps(self.jobs["review"]) if "uses: anthropics/claude-code-action@" in step][0]
+        claude_review = next(step for step in steps(self.jobs["review"]) if "uses: anthropics/claude-code-action@" in step)
         self.assertIn("mcp__github_inline_comment__create_inline_comment", claude_review)
         self.assertIn("gh pr comment", claude_review)
         for job in ("review-pass", "review"):
-            claude = [step for step in steps(self.jobs[job]) if "uses: anthropics/claude-code-action@" in step][0]
+            claude = next(step for step in steps(self.jobs[job]) if "uses: anthropics/claude-code-action@" in step)
             if job == "review-pass":
                 self.assertIn("findings.json", claude, job)
             opencode = self.step(job, "Review with OpenCode")
@@ -321,7 +321,7 @@ class OpenRouterReviewTest(unittest.TestCase):
     def test_review_pass_uploads_opencode_findings_for_the_agree_step(self):
         review_pass = self.jobs["review-pass"]
         self.assertIn("findings_from_answer", review_pass)
-        upload = [step for step in steps(review_pass) if "actions/upload-artifact@v4" in step][0]
+        upload = next(step for step in steps(review_pass) if "actions/upload-artifact@v4" in step)
         self.assertIn("steps.opencode.outputs.ran == 'true'", upload)
         require = self.step("review-pass", "Require findings.json")
         self.assertIn("steps.opencode.outputs.ran == 'true'", require)
@@ -330,10 +330,10 @@ class OpenRouterReviewTest(unittest.TestCase):
     def test_t3_review_downloads_and_agrees_both_opencode_passes(self):
         review = self.jobs["review"]
         for number in (1, 2):
-            download = [
+            download = next(
                 step for step in steps(review)
                 if "actions/download-artifact@v4" in step and f"name: findings-pass-{number}" in step
-            ][0]
+            )
             self.assertIn("needs.review-pass.outputs.ran == 'true'", download)
         post = self.step("review", "Post the findings both passes agree on")
         self.assertIn("needs.review-pass.outputs.ran == 'true'", post)
@@ -360,7 +360,7 @@ class OpenRouterReviewTest(unittest.TestCase):
     def test_review_pass_opencode_checks_out_gate_scripts_only_when_it_ran(self):
         review_pass = self.jobs["review-pass"]
         self.assertIn(GATE_CHECKOUT, review_pass)
-        checkout = [step for step in steps(review_pass) if GATE_CHECKOUT in step][0]
+        checkout = next(step for step in steps(review_pass) if GATE_CHECKOUT in step)
         self.assertIn("if: steps.opencode.outputs.ran == 'true'", checkout)
         install = self.step("review-pass", "Install the gate scripts and the base branch's policy")
         self.assertIn("if: steps.opencode.outputs.ran == 'true'", install)
