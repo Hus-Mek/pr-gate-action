@@ -12,9 +12,17 @@ on:
         type: string
         required: false
         default: v1
+      review_provider:
+        description: AI review backend, "claude" (default) or "openrouter".
+        type: string
+        required: false
+        default: claude
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Enables the AI review and the review-fix loop. Without it those steps are skipped.
+        required: false
+      OPENROUTER_API_KEY:
+        description: OpenRouter key for review_provider=openrouter. Without it the AI review is skipped.
         required: false
       PR_GATE_PUSH_TOKEN:
         description: Classic PAT (repo scope) that pushes review fixes, so the push re-runs the gate.
@@ -60,7 +68,7 @@ jobs:
           # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
           src=.pr-gate-action gate="$RUNNER_TEMP/gate"
           mkdir -p "$gate"
-          for f in classify check_attribution agree; do cp "$src/gate/$f.py" "$gate/$f"; done
+          for f in classify check_attribution agree findings_from_answer; do cp "$src/gate/$f.py" "$gate/$f"; done
           cp "$src/tools/review_loop.py" "$gate/review_loop"
           ref=HEAD
           if [ -n "$BASE_REF" ]; then
@@ -122,7 +130,7 @@ jobs:
           # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
           src=.pr-gate-action gate="$RUNNER_TEMP/gate"
           mkdir -p "$gate"
-          for f in classify check_attribution agree; do cp "$src/gate/$f.py" "$gate/$f"; done
+          for f in classify check_attribution agree findings_from_answer; do cp "$src/gate/$f.py" "$gate/$f"; done
           cp "$src/tools/review_loop.py" "$gate/review_loop"
           ref=HEAD
           if [ -n "$BASE_REF" ]; then
@@ -206,6 +214,8 @@ jobs:
     runs-on: ubuntu-slim
     # ubuntu-slim caps a job at 15 minutes. Review passes have taken under 2 minutes in practice.
     timeout-minutes: 15
+    outputs:
+      ran: ${{ steps.opencode.outputs.ran }}
     strategy:
       fail-fast: false
       matrix:
@@ -215,23 +225,49 @@ jobs:
       pull-requests: read
       id-token: write
     steps:
-      - name: Check for the review token
+      - name: Check for the Claude review token
         id: token
+        if: inputs.review_provider != 'openrouter'
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping AI review"; fi
       - uses: actions/checkout@v4
-        if: steps.token.outputs.present == 'true'
+        if: inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true'
         with:
           fetch-depth: 1
+          persist-credentials: ${{ inputs.review_provider != 'openrouter' }}
       - name: Remove any findings.json the PR itself carries
-        if: steps.token.outputs.present == 'true'
+        if: inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true'
         run: rm -f findings.json
+      - name: Install OpenCode
+        if: inputs.review_provider == 'openrouter'
+        run: |
+          dir="$RUNNER_TEMP/opencode-npm"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          cd "$dir"
+          npm install --global --no-fund --no-audit opencode-ai@1.18.31
+          opencode --version
+      - name: Prepare the PR diff for OpenCode
+        if: inputs.review_provider == 'openrouter'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          rm -rf .pr-gate-input
+          mkdir .pr-gate-input
+          gh pr diff "$PR" > .pr-gate-input/diff.patch
+      - name: Remove repository OpenCode config and agent instructions
+        if: inputs.review_provider == 'openrouter'
+        run: |
+          find . -path ./.git -prune -o \
+            \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode \) \
+            -prune -exec rm -rf -- {} +
       - name: Install Bun (pinned hash; npm registry, then GitHub release)
         id: bun
-        if: steps.token.outputs.present == 'true'
+        if: steps.token.outputs.present == 'true' && inputs.review_provider != 'openrouter'
         env:
           # Must match the bun-version pinned inside the agent action release used below.
           BUN_VERSION: "1.3.14"
@@ -255,7 +291,7 @@ jobs:
           "$bin" --version
           echo "path=$bin" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@5eb090f3c3afd701a0672cd32981197ca27688f6 # v1.0.253
-        if: steps.token.outputs.present == 'true'
+        if: steps.token.outputs.present == 'true' && inputs.review_provider != 'openrouter'
         with:
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -301,8 +337,148 @@ jobs:
             --model claude-opus-5-5
             --max-turns 60
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob,Write"
+      - name: Review with OpenCode
+        id: opencode
+        if: inputs.review_provider == 'openrouter'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: |
+            {
+              "$schema": "https://opencode.ai/config.json",
+              "model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
+              "small_model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
+              "share": "disabled",
+              "autoupdate": false,
+              "provider": {
+                "openrouter": {
+                  "npm": "@ai-sdk/openai-compatible",
+                  "name": "OpenRouter",
+                  "options": {
+                    "baseURL": "https://openrouter.ai/api/v1",
+                    "apiKey": "{env:OPENROUTER_API_KEY}"
+                  },
+                  "models": {
+                    "deepseek/deepseek-v4.1-flash-1214": {
+                      "name": "DeepSeek V4.1 Flash 1214",
+                      "tool_call": true,
+                      "limit": {"context": 1048576, "output": 65536},
+                      "options": {"provider": {"data_collection": "deny"}}
+                    }
+                  }
+                }
+              },
+              "permission": {
+                "*": "deny",
+                "read": "allow",
+                "grep": "allow",
+                "glob": "allow",
+                "edit": "deny",
+                "write": "deny",
+                "bash": "deny",
+                "webfetch": "deny",
+                "websearch": "deny",
+                "task": "deny",
+                "external_directory": "deny"
+              }
+            }
+          HOME: ${{ runner.temp }}/opencode-home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/opencode-home/.config
+          XDG_DATA_HOME: ${{ runner.temp }}/opencode-home/.local/share
+          XDG_CACHE_HOME: ${{ runner.temp }}/opencode-home/.cache
+          XDG_STATE_HOME: ${{ runner.temp }}/opencode-home/.local/state
+          PROMPT: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            RISK TIER: T3 (independent review pass ${{ matrix.pass }} of 2)
+
+            Review this pull request for correctness bugs, security problems, and bad fixes or
+            bad practice measured against this codebase (step 4).
+
+            1. Read the diff at `.pr-gate-input/diff.patch`. List every candidate problem.
+            2. Learn how this codebase already does it before you judge. Read every changed file in
+               full, not only the hunk. Grep for the callers of each function the diff changes, and
+               for an existing helper that already does what new code does. Read one neighbouring
+               file that solves the same kind of problem. The code in the checkout is the standard:
+               a written convention counts only where the code follows it.
+            3. Verify each candidate against what you read. Drop it if you
+               cannot point to the exact input or state that breaks, if it already existed before
+               this PR, if a linter or type checker would catch it, or if it is style or naming.
+            4. Bad fixes and bad practice, only what you confirm in the checkout:
+               a fix that hides the symptom and leaves the cause (a special case for the failing
+               input, an error caught and dropped, a retry or sleep around a race, a default that
+               masks missing data, a test or assertion weakened, skipped or deleted); a fix at one
+               caller while other callers still reach the same bug; new code that duplicates an
+               existing helper; new code that does a job differently from the neighbouring code
+               with no reason in the diff. A fix that leaves the bug reachable is blocking and
+               states the input that still fails. The rest are non-blocking and cite the existing
+               code as `path:line`.
+            5. Do not post anything to GitHub and do not edit any file. Output the surviving findings
+               in your final answer as a JSON list of objects:
+               {"path": "<file path relative to the repo root>", "line": <line number in the new
+               version of the file, on a line the diff adds or changes>, "severity": "blocking" or
+               "non-blocking", "body": "<comment>"}.
+               Each body starts with a Conventional Comments label that matches the severity,
+               `issue (blocking):` or `suggestion (non-blocking):`, then states the failing input
+               and the consequence, or the existing code to follow, in two sentences or fewer.
+            6. Always output the list. When nothing survived, output `[]`.
+
+            Silence beats noise: include nothing you have not verified.
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+          opencode run --pure --model openrouter/deepseek/deepseek-v4.1-flash-1214 "$PROMPT" \
+            > "$RUNNER_TEMP/opencode-answer.txt"
+          echo "ran=true" >> "$GITHUB_OUTPUT"
+      - name: Check out the gate scripts
+        if: steps.opencode.outputs.ran == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Hus-Mek/pr-gate-action
+          ref: ${{ inputs.gate_ref }}
+          path: .pr-gate-action
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install the gate scripts and the base branch's policy
+        if: steps.opencode.outputs.ran == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # Scripts come only from pr-gate-action. The policy comes from the base branch's
+          # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
+          src=.pr-gate-action gate="$RUNNER_TEMP/gate"
+          mkdir -p "$gate"
+          for f in classify check_attribution agree findings_from_answer; do cp "$src/gate/$f.py" "$gate/$f"; done
+          cp "$src/tools/review_loop.py" "$gate/review_loop"
+          ref=HEAD
+          if [ -n "$BASE_REF" ]; then
+            ref="origin/$BASE_REF"
+            if ! git rev-parse -q --verify "$ref" >/dev/null; then
+              git fetch -q --depth=1 origin "$BASE_REF"
+              ref=FETCH_HEAD
+            fi
+          fi
+          if git show "$ref:.github/pr-gate/risk-policy.toml" > "$gate/risk-policy.toml" 2>/dev/null; then
+            echo "Risk policy: .github/pr-gate/risk-policy.toml from $ref"
+          elif cp "$src/gate/risk-policy.toml" "$gate/risk-policy.toml"; then
+            echo "Risk policy: pr-gate-action default"
+          else
+            echo "::error::No risk policy on the base branch and none in pr-gate-action at the gate ref"
+            exit 1
+          fi
+          # Leave the workspace as the caller's checkout had it, so nothing later sees the gate source.
+          rm -rf "$src"
+          git checkout -q HEAD -- "$src" 2>/dev/null || true
+      - name: Parse the OpenCode answer
+        if: steps.opencode.outputs.ran == 'true'
+        run: |
+          python3 "$RUNNER_TEMP/gate/findings_from_answer" "$RUNNER_TEMP/opencode-answer.txt" \
+            --out findings.json
       - name: Require findings.json
-        if: steps.token.outputs.present == 'true'
+        if: steps.token.outputs.present == 'true' || steps.opencode.outputs.ran == 'true'
         env:
           PASS: ${{ matrix.pass }}
         run: |
@@ -315,7 +491,7 @@ jobs:
           fi
           echo "pass $PASS: $(jq length findings.json) findings"
       - uses: actions/upload-artifact@v4
-        if: steps.token.outputs.present == 'true'
+        if: steps.token.outputs.present == 'true' || steps.opencode.outputs.ran == 'true'
         with:
           name: findings-pass-${{ matrix.pass }}
           path: findings.json
@@ -342,20 +518,22 @@ jobs:
     env:
       TIER: ${{ needs.classify.outputs.tier }}
     steps:
-      - name: Check for the review token
+      - name: Check for the Claude review token
         id: token
+        if: inputs.review_provider != 'openrouter'
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping AI review"; fi
       - uses: actions/checkout@v4
-        if: steps.token.outputs.present == 'true'
+        if: inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true'
         with:
           fetch-depth: 1
+          persist-credentials: ${{ inputs.review_provider != 'openrouter' }}
       - name: Install Bun (pinned hash; npm registry, then GitHub release)
         id: bun
-        if: steps.token.outputs.present == 'true' && env.TIER != '3'
+        if: steps.token.outputs.present == 'true' && env.TIER != '3' && inputs.review_provider != 'openrouter'
         env:
           # Must match the bun-version pinned inside the agent action release used below.
           BUN_VERSION: "1.3.14"
@@ -379,7 +557,7 @@ jobs:
           "$bin" --version
           echo "path=$bin" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@5eb090f3c3afd701a0672cd32981197ca27688f6 # v1.0.253
-        if: steps.token.outputs.present == 'true' && env.TIER != '3'
+        if: steps.token.outputs.present == 'true' && env.TIER != '3' && inputs.review_provider != 'openrouter'
         with:
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -430,25 +608,164 @@ jobs:
             --model ${{ env.TIER == '2' && 'claude-opus-5-5' || 'claude-sonnet-5-5' }}
             --max-turns 60
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
+      - name: Install OpenCode
+        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+        run: |
+          dir="$RUNNER_TEMP/opencode-npm"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          cd "$dir"
+          npm install --global --no-fund --no-audit opencode-ai@1.18.31
+          opencode --version
+      - name: Prepare the PR diff for OpenCode
+        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          rm -rf .pr-gate-input
+          mkdir .pr-gate-input
+          gh pr diff "$PR" > .pr-gate-input/diff.patch
+      - name: Remove repository OpenCode config and agent instructions
+        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+        run: |
+          find . -path ./.git -prune -o \
+            \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode \) \
+            -prune -exec rm -rf -- {} +
+      - name: Review with OpenCode
+        id: opencode
+        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_CONFIG_CONTENT: |
+            {
+              "$schema": "https://opencode.ai/config.json",
+              "model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
+              "small_model": "openrouter/deepseek/deepseek-v4.1-flash-1214",
+              "share": "disabled",
+              "autoupdate": false,
+              "provider": {
+                "openrouter": {
+                  "npm": "@ai-sdk/openai-compatible",
+                  "name": "OpenRouter",
+                  "options": {
+                    "baseURL": "https://openrouter.ai/api/v1",
+                    "apiKey": "{env:OPENROUTER_API_KEY}"
+                  },
+                  "models": {
+                    "deepseek/deepseek-v4.1-flash-1214": {
+                      "name": "DeepSeek V4.1 Flash 1214",
+                      "tool_call": true,
+                      "limit": {"context": 1048576, "output": 65536},
+                      "options": {"provider": {"data_collection": "deny"}}
+                    }
+                  }
+                }
+              },
+              "permission": {
+                "*": "deny",
+                "read": "allow",
+                "grep": "allow",
+                "glob": "allow",
+                "edit": "deny",
+                "write": "deny",
+                "bash": "deny",
+                "webfetch": "deny",
+                "websearch": "deny",
+                "task": "deny",
+                "external_directory": "deny"
+              }
+            }
+          HOME: ${{ runner.temp }}/opencode-home
+          XDG_CONFIG_HOME: ${{ runner.temp }}/opencode-home/.config
+          XDG_DATA_HOME: ${{ runner.temp }}/opencode-home/.local/share
+          XDG_CACHE_HOME: ${{ runner.temp }}/opencode-home/.cache
+          XDG_STATE_HOME: ${{ runner.temp }}/opencode-home/.local/state
+          TIER: ${{ needs.classify.outputs.tier }}
+          PROMPT: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            RISK TIER: T${{ needs.classify.outputs.tier }}
+
+            Review this pull request for correctness bugs, security problems, and bad fixes or
+            bad practice measured against this codebase (step 4). If it adds test code, also check
+            test hygiene (step 5).
+
+            1. Read the diff at `.pr-gate-input/diff.patch`. List every candidate problem.
+            2. Learn how this codebase already does it before you judge. Read every changed file in
+               full, not only the hunk. Grep for the callers of each function the diff changes, and
+               for an existing helper that already does what new code does. Read one neighbouring
+               file that solves the same kind of problem. The code in the checkout is the standard:
+               a written convention counts only where the code follows it.
+            3. Verify each candidate against what you read. Drop it if you
+               cannot point to the exact input or state that breaks, if it already existed before
+               this PR, if a linter or type checker would catch it, or if it is style or naming.
+            4. Bad fixes and bad practice, only what you confirm in the checkout:
+               a fix that hides the symptom and leaves the cause (a special case for the failing
+               input, an error caught and dropped, a retry or sleep around a race, a default that
+               masks missing data, a test or assertion weakened, skipped or deleted); a fix at one
+               caller while other callers still reach the same bug; new code that duplicates an
+               existing helper; new code that does a job differently from the neighbouring code
+               with no reason in the diff. A fix that leaves the bug reachable is blocking and
+               states the input that still fails. The rest are non-blocking and cite the existing
+               code as `path:line`.
+            5. Test hygiene, only for test code this PR adds, and only what you confirm with Grep in
+               the checkout: a helper or fixture copied from another test file instead of shared
+               through conftest.py or a factory module; a new test file where an existing one already
+               tests the same module; tests that differ only in data and belong in one parametrized
+               test; tests this change made obsolete but left in place. These are never blocking.
+            6. Do not post anything to GitHub and do not edit any file. Output the surviving findings
+               in your final answer as a JSON list of objects:
+               {"path": "<file path relative to the repo root>", "line": <line number in the new
+               version of the file, on a line the diff adds or changes>, "severity": "blocking" or
+               "non-blocking", "body": "<comment>"}.
+               Each body starts with a Conventional Comments label that matches the severity,
+               `issue (blocking):` or `suggestion (non-blocking):`, then states the failing input
+               and the consequence, or the existing code to follow, in two sentences or fewer.
+            7. Always output the list. When nothing survived, output `[]`.
+
+            Silence beats noise: include nothing you have not verified.
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+          opencode run --pure --model openrouter/deepseek/deepseek-v4.1-flash-1214 "$PROMPT" \
+            > "$RUNNER_TEMP/opencode-answer.txt"
+          echo "ran=true" >> "$GITHUB_OUTPUT"
       - name: Require both T3 review passes
-        if: steps.token.outputs.present == 'true' && env.TIER == '3' && needs.review-pass.result != 'success'
+        if: >-
+          env.TIER == '3' && needs.review-pass.result != 'success' &&
+          (inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true')
         env:
           PASS_RESULT: ${{ needs.review-pass.result }}
         run: |
           echo "::error::A T3 review pass concluded '$PASS_RESULT'; there is nothing to agree on."
           exit 1
+      - name: Note that a T3 OpenRouter review did not run
+        if: env.TIER == '3' && inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran != 'true'
+        run: echo "::notice::OPENROUTER_API_KEY is not set or the T3 review passes did not run; skipping AI review"
       - uses: actions/download-artifact@v4
-        if: steps.token.outputs.present == 'true' && env.TIER == '3'
+        if: >-
+          env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))
         with:
           name: findings-pass-1
           path: ${{ runner.temp }}/pass-1
       - uses: actions/download-artifact@v4
-        if: steps.token.outputs.present == 'true' && env.TIER == '3'
+        if: >-
+          env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))
         with:
           name: findings-pass-2
           path: ${{ runner.temp }}/pass-2
       - name: Check out the gate scripts
-        if: steps.token.outputs.present == 'true' && env.TIER == '3'
+        if: >-
+          (env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))) ||
+          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.opencode.outputs.ran == 'true')
         uses: actions/checkout@v4
         with:
           repository: Hus-Mek/pr-gate-action
@@ -457,7 +774,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Install the gate scripts and the base branch's policy
-        if: steps.token.outputs.present == 'true' && env.TIER == '3'
+        if: >-
+          (env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))) ||
+          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.opencode.outputs.ran == 'true')
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -465,7 +785,7 @@ jobs:
           # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
           src=.pr-gate-action gate="$RUNNER_TEMP/gate"
           mkdir -p "$gate"
-          for f in classify check_attribution agree; do cp "$src/gate/$f.py" "$gate/$f"; done
+          for f in classify check_attribution agree findings_from_answer; do cp "$src/gate/$f.py" "$gate/$f"; done
           cp "$src/tools/review_loop.py" "$gate/review_loop"
           ref=HEAD
           if [ -n "$BASE_REF" ]; then
@@ -487,11 +807,14 @@ jobs:
           rm -rf "$src"
           git checkout -q HEAD -- "$src" 2>/dev/null || true
       - name: Post the findings both passes agree on
-        if: steps.token.outputs.present == 'true' && env.TIER == '3'
+        if: >-
+          env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PROVIDER: ${{ inputs.review_provider }}
         run: |
           python3 "$RUNNER_TEMP/gate/agree" "$RUNNER_TEMP/pass-1/findings.json" \
             "$RUNNER_TEMP/pass-2/findings.json" --out "$RUNNER_TEMP/agreed.json" > "$RUNNER_TEMP/counts.json"
@@ -500,6 +823,7 @@ jobs:
           unposted="$RUNNER_TEMP/unposted.md"
           : > "$unposted"
           posted=0
+          failed_blocking=0
           # A line outside the diff makes the API answer 422; keep that finding for the summary.
           while IFS= read -r payload; do
             if gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --input - <<< "$payload" \
@@ -509,12 +833,16 @@ jobs:
               where=$(jq -r '"\(.path):\(.line)"' <<< "$payload")
               echo "::warning::Inline comment on $where failed: $(tr '\n' ' ' < "$RUNNER_TEMP/err.txt")"
               jq -r '"- `\(.path):\(.line)` \(.body)"' <<< "$payload" >> "$unposted"
+              if jq -e '.body | startswith("issue (blocking):")' <<< "$payload" > /dev/null; then
+                failed_blocking=$((failed_blocking + 1))
+              fi
             fi
           done < <(jq -c --arg sha "$HEAD_SHA" \
             '.[] | {commit_id: $sha, path, line, side: "RIGHT", body}' "$RUNNER_TEMP/agreed.json")
           summary="$RUNNER_TEMP/summary.md"
+          if [ "$PROVIDER" = "openrouter" ]; then passes="2 OpenRouter passes"; else passes="2 Opus passes"; fi
           {
-            echo "pr-gate review (T3, 2 Opus passes): $agreed agreed findings ($posted posted inline)," \
+            echo "pr-gate review (T3, $passes): $agreed agreed findings ($posted posted inline)," \
               "$dropped dropped for lack of agreement between the passes."
             if [ -s "$unposted" ]; then
               printf '\nAgreed findings that could not be placed on a diff line:\n\n'
@@ -523,10 +851,65 @@ jobs:
           } > "$summary"
           cat "$summary"
           gh pr comment "$PR" --body-file "$summary"
+          if [ "$PROVIDER" = "openrouter" ] && [ "$failed_blocking" -gt 0 ]; then
+            echo "::error::$failed_blocking blocking finding(s) could not be posted inline; the gate fails so they cannot go unseen."
+            exit 1
+          fi
+      - name: Parse the OpenCode answer
+        if: steps.opencode.outputs.ran == 'true'
+        run: |
+          python3 "$RUNNER_TEMP/gate/findings_from_answer" "$RUNNER_TEMP/opencode-answer.txt" \
+            --out findings.json
+      - name: Post the OpenRouter findings
+        if: steps.opencode.outputs.ran == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          count=$(jq length findings.json)
+          unposted="$RUNNER_TEMP/unposted.md"
+          : > "$unposted"
+          posted=0
+          failed_blocking=0
+          while IFS= read -r payload; do
+            if gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --input - <<< "$payload" \
+                > /dev/null 2> "$RUNNER_TEMP/err.txt"; then
+              posted=$((posted + 1))
+            else
+              where=$(jq -r '"\(.path):\(.line)"' <<< "$payload")
+              echo "::warning::Inline comment on $where failed: $(tr '\n' ' ' < "$RUNNER_TEMP/err.txt")"
+              jq -r '"- `\(.path):\(.line)` \(.body)"' <<< "$payload" >> "$unposted"
+              if jq -e '.body | startswith("issue (blocking):")' <<< "$payload" > /dev/null; then
+                failed_blocking=$((failed_blocking + 1))
+              fi
+            fi
+          done < <(jq -c --arg sha "$HEAD_SHA" \
+            '.[] | {commit_id: $sha, path, line, side: "RIGHT", body}' findings.json)
+          summary="$RUNNER_TEMP/summary.md"
+          {
+            if [ "$count" -eq 0 ]; then
+              echo "pr-gate review (T${TIER}, OpenRouter): no confirmed issues"
+            else
+              echo "pr-gate review (T${TIER}, OpenRouter): $count findings ($posted posted inline)."
+            fi
+            if [ -s "$unposted" ]; then
+              printf '\nFindings that could not be placed on a diff line:\n\n'
+              cat "$unposted"
+            fi
+          } > "$summary"
+          cat "$summary"
+          gh pr comment "$PR" --body-file "$summary"
+          if [ "$failed_blocking" -gt 0 ]; then
+            echo "::error::$failed_blocking blocking finding(s) could not be posted inline; the gate fails so they cannot go unseen."
+            exit 1
+          fi
       # Sets the job output before the failing step, so the fix job can read it from a red review.
       - name: Count blocking findings on the head commit
         id: blocking
-        if: steps.token.outputs.present == 'true'
+        if: >-
+          steps.token.outputs.present == 'true' || steps.opencode.outputs.ran == 'true' ||
+          (env.TIER == '3' && inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -539,6 +922,9 @@ jobs:
           count=$(wc -l < "$RUNNER_TEMP/blocking-ids.txt" | tr -d ' ')
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "$count blocking findings on $HEAD_SHA"
+      - name: Note that the fix job is skipped on OpenRouter
+        if: steps.blocking.outputs.count > 0 && inputs.review_provider == 'openrouter'
+        run: echo "::notice::review_provider is openrouter; the fix job is skipped. Fix the blocking findings by hand."
       - name: Fail on blocking findings
         if: steps.blocking.outputs.count > 0
         env:
@@ -556,7 +942,8 @@ jobs:
     # !cancelled(), not always(): a newer push cancels this run, and its stale fix must not start.
     if: >-
       !cancelled() && needs.review.outputs.blocking > 0 &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      inputs.review_provider != 'openrouter'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -616,7 +1003,7 @@ jobs:
           # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
           src=.pr-gate-action gate="$RUNNER_TEMP/gate"
           mkdir -p "$gate"
-          for f in classify check_attribution agree; do cp "$src/gate/$f.py" "$gate/$f"; done
+          for f in classify check_attribution agree findings_from_answer; do cp "$src/gate/$f.py" "$gate/$f"; done
           cp "$src/tools/review_loop.py" "$gate/review_loop"
           ref=HEAD
           if [ -n "$BASE_REF" ]; then

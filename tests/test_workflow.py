@@ -25,6 +25,11 @@ def header(text):
     return text.split("\njobs:\n", 1)[0]
 
 
+def steps(block):
+    """Step texts of a job body."""
+    return re.split(r"^      - ", block, flags=re.MULTILINE)[1:]
+
+
 def permissions(block, indent):
     """{scope: level} from a `permissions:` mapping at the given indent, or {} if there is none."""
     match = re.search(rf"^{indent}permissions:\n((?:{indent}  [\w-]+: \w+\n)+)", block, flags=re.MULTILINE)
@@ -69,7 +74,7 @@ class ReusableWorkflowTest(unittest.TestCase):
         call = header(self.text)
 
         self.assertRegex(call, r"gate_ref:\n(?:        .*\n)*        default: v1\n")
-        for secret in ("CLAUDE_CODE_OAUTH_TOKEN", "PR_GATE_PUSH_TOKEN"):
+        for secret in ("CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "PR_GATE_PUSH_TOKEN"):
             self.assertRegex(call, rf"{secret}:\n(?:        .*\n)*        required: false\n", secret)
 
     def test_defines_no_top_level_concurrency(self):
@@ -209,9 +214,190 @@ class CallerPermissionsTest(unittest.TestCase):
 
         self.assertIn("uses: Hus-Mek/pr-gate-action/.github/workflows/gate.yml@v1", text)
         self.assertNotIn("secrets: inherit", text)
-        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "PR_GATE_PUSH_TOKEN"):
+        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "PR_GATE_PUSH_TOKEN"):
             self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", text)
+        self.assertIn("review_provider: claude", text)
         self.assertRegex(text, r"(?m)^concurrency:")
+
+
+class OpenRouterReviewTest(unittest.TestCase):
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+        self.jobs = jobs(self.text)
+
+    def step(self, job, name):
+        matches = [step for step in steps(self.jobs[job]) if step.startswith(f"name: {name}\n")]
+        self.assertEqual(len(matches), 1, f"{job}: {name}")
+        return matches[0]
+
+    def test_review_provider_input_defaults_to_claude(self):
+        self.assertRegex(
+            header(self.text),
+            r"review_provider:\n(?:        .*\n)*        default: claude\n",
+        )
+
+    def test_only_the_opencode_step_gets_the_optional_key(self):
+        self.assertEqual(self.text.count("secrets.OPENROUTER_API_KEY"), 2)
+        for job in ("review-pass", "review"):
+            step = self.step(job, "Review with OpenCode")
+            self.assertIn("OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}", step)
+            self.assertIn("OPENCODE_CONFIG_CONTENT:", step)
+            self.assertEqual(re.findall(r"secrets\.[A-Z_]+", step), ["secrets.OPENROUTER_API_KEY"], job)
+            self.assertNotIn("GH_TOKEN", step, job)
+            self.assertNotIn("github.token", step, job)
+            self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", step, job)
+            self.assertIn("opencode run --pure --model openrouter/deepseek/deepseek-v4.1-flash-1214", step)
+
+    def test_opencode_model_provider_and_config_are_pinned(self):
+        needles = (
+            '"model": "openrouter/deepseek/deepseek-v4.1-flash-1214"',
+            '"small_model": "openrouter/deepseek/deepseek-v4.1-flash-1214"',
+            '"$schema": "https://opencode.ai/config.json"',
+            '"npm": "@ai-sdk/openai-compatible"',
+            '"baseURL": "https://openrouter.ai/api/v1"',
+            '"apiKey": "{env:OPENROUTER_API_KEY}"',
+            '"share": "disabled"',
+            '"autoupdate": false',
+            '"options": {"provider": {"data_collection": "deny"}}',
+            '"*": "deny"',
+            '"read": "allow"',
+            '"grep": "allow"',
+            '"glob": "allow"',
+            '"edit": "deny"',
+            '"write": "deny"',
+            '"bash": "deny"',
+            '"webfetch": "deny"',
+            '"websearch": "deny"',
+            '"task": "deny"',
+            '"external_directory": "deny"',
+        )
+        for job in ("review-pass", "review"):
+            step = self.step(job, "Review with OpenCode")
+            for needle in needles:
+                self.assertIn(needle, step, f"{job}: {needle}")
+            self.assertIn(
+                "npm install --global --no-fund --no-audit opencode-ai@1.18.31",
+                self.jobs[job],
+                job,
+            )
+
+    def test_claude_only_steps_are_disabled_for_openrouter(self):
+        for job in ("review-pass", "review"):
+            token = self.step(job, "Check for the Claude review token")
+            self.assertIn("if: inputs.review_provider != 'openrouter'", token, job)
+            for step in steps(self.jobs[job]):
+                if "uses: anthropics/claude-code-action@" in step:
+                    self.assertIn("inputs.review_provider != 'openrouter'", step.splitlines()[1], job)
+        self.assertIn("inputs.review_provider != 'openrouter'", self.step("review-pass", "Install Bun (pinned hash; npm registry, then GitHub release)"))
+        self.assertIn("inputs.review_provider != 'openrouter'", self.step("review", "Install Bun (pinned hash; npm registry, then GitHub release)"))
+
+    def test_only_claude_prompts_tell_the_agent_to_post_comments(self):
+        claude_review = [step for step in steps(self.jobs["review"]) if "uses: anthropics/claude-code-action@" in step][0]
+        self.assertIn("mcp__github_inline_comment__create_inline_comment", claude_review)
+        self.assertIn("gh pr comment", claude_review)
+        for job in ("review-pass", "review"):
+            claude = [step for step in steps(self.jobs[job]) if "uses: anthropics/claude-code-action@" in step][0]
+            if job == "review-pass":
+                self.assertIn("findings.json", claude, job)
+            opencode = self.step(job, "Review with OpenCode")
+            self.assertIn("Do not post anything to GitHub", opencode, job)
+            self.assertIn("JSON list of objects", opencode, job)
+            self.assertNotIn("mcp__github_inline_comment", opencode, job)
+            self.assertNotIn("gh pr comment", opencode, job)
+
+    def test_missing_key_is_skipped_and_empty_answers_fail_closed(self):
+        for job in ("review-pass", "review"):
+            opencode = self.step(job, "Review with OpenCode")
+            self.assertIn('if [ -z "$OPENROUTER_API_KEY" ]; then', opencode, job)
+            self.assertIn("::notice::OPENROUTER_API_KEY is not set; skipping AI review", opencode, job)
+            self.assertIn('echo "ran=false" >> "$GITHUB_OUTPUT"', opencode, job)
+            self.assertIn('echo "ran=true" >> "$GITHUB_OUTPUT"', opencode, job)
+            self.assertLess(opencode.index("ran=false"), opencode.index("opencode run"), job)
+            parse = self.step(job, "Parse the OpenCode answer")
+            self.assertIn("if: steps.opencode.outputs.ran == 'true'", parse, job)
+            self.assertIn("findings_from_answer", parse, job)
+            self.assertIn("--out findings.json", parse, job)
+
+    def test_review_pass_uploads_opencode_findings_for_the_agree_step(self):
+        review_pass = self.jobs["review-pass"]
+        self.assertIn("findings_from_answer", review_pass)
+        upload = [step for step in steps(review_pass) if "actions/upload-artifact@v4" in step][0]
+        self.assertIn("steps.opencode.outputs.ran == 'true'", upload)
+        require = self.step("review-pass", "Require findings.json")
+        self.assertIn("steps.opencode.outputs.ran == 'true'", require)
+        self.assertIn("findings-pass-${{ matrix.pass }}", upload)
+
+    def test_t3_review_downloads_and_agrees_both_opencode_passes(self):
+        review = self.jobs["review"]
+        for number in (1, 2):
+            download = [
+                step for step in steps(review)
+                if "actions/download-artifact@v4" in step and f"name: findings-pass-{number}" in step
+            ][0]
+            self.assertIn("needs.review-pass.outputs.ran == 'true'", download)
+        post = self.step("review", "Post the findings both passes agree on")
+        self.assertIn("needs.review-pass.outputs.ran == 'true'", post)
+        self.assertIn('PROVIDER: ${{ inputs.review_provider }}', post)
+        self.assertIn('passes="2 OpenRouter passes"', post)
+        self.assertIn('passes="2 Opus passes"', post)
+        self.assertIn("$RUNNER_TEMP/pass-1/findings.json", post)
+        self.assertIn("$RUNNER_TEMP/pass-2/findings.json", post)
+        self.assertIn("$RUNNER_TEMP/gate/agree", post)
+
+    def test_t1_t2_opencode_findings_are_posted_with_provider_label(self):
+        parse = self.step("review", "Parse the OpenCode answer")
+        self.assertIn("findings_from_answer", parse)
+        self.assertIn("--out findings.json", parse)
+        post = self.step("review", "Post the OpenRouter findings")
+        self.assertIn("if: steps.opencode.outputs.ran == 'true'", post)
+        self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha }}", post)
+        self.assertIn("pulls/$PR/comments", post)
+        self.assertIn("gh pr comment", post)
+        self.assertIn("OpenRouter", post)
+        self.assertIn("no confirmed issues", post)
+        self.assertIn("findings.json", post)
+
+    def test_review_pass_opencode_checks_out_gate_scripts_only_when_it_ran(self):
+        review_pass = self.jobs["review-pass"]
+        self.assertIn(GATE_CHECKOUT, review_pass)
+        checkout = [step for step in steps(review_pass) if GATE_CHECKOUT in step][0]
+        self.assertIn("if: steps.opencode.outputs.ran == 'true'", checkout)
+        install = self.step("review-pass", "Install the gate scripts and the base branch's policy")
+        self.assertIn("if: steps.opencode.outputs.ran == 'true'", install)
+        install_review = self.step("review", "Install the gate scripts and the base branch's policy")
+        self.assertIn("steps.opencode.outputs.ran == 'true'", install_review)
+        self.assertIn("needs.review-pass.outputs.ran == 'true'", install_review)
+        self.assertIn("steps.token.outputs.present == 'true'", install_review)
+
+    def test_fix_job_is_skipped_for_openrouter_with_a_notice(self):
+        self.assertIn("inputs.review_provider != 'openrouter'", self.jobs["fix"].split("    runs-on:", 1)[0])
+        notice = self.step("review", "Note that the fix job is skipped on OpenRouter")
+        self.assertIn("steps.blocking.outputs.count > 0", notice)
+        self.assertIn("inputs.review_provider == 'openrouter'", notice)
+        self.assertIn("fix job is skipped", notice)
+        t3_notice = self.step("review", "Note that a T3 OpenRouter review did not run")
+        self.assertIn("needs.review-pass.outputs.ran != 'true'", t3_notice)
+        self.assertIn("inputs.review_provider == 'openrouter'", t3_notice)
+
+    def test_a_failed_blocking_inline_post_fails_the_gate_after_the_summary(self):
+        openrouter = self.step("review", "Post the OpenRouter findings")
+        agreed = self.step("review", "Post the findings both passes agree on")
+        for name, post in (("openrouter", openrouter), ("agreed", agreed)):
+            self.assertIn("failed_blocking=0", post, name)
+            self.assertIn('startswith("issue (blocking):")', post, name)
+            self.assertIn("failed_blocking=$((failed_blocking + 1))", post, name)
+            self.assertIn('echo "::error::', post, name)
+            self.assertIn("exit 1", post, name)
+            self.assertLess(post.rindex("gh pr comment"), post.rindex("exit 1"), name)
+        self.assertIn('if [ "$failed_blocking" -gt 0 ]; then', openrouter)
+        self.assertIn('[ "$PROVIDER" = "openrouter" ] && [ "$failed_blocking" -gt 0 ]', agreed)
+        self.assertNotIn("$PROVIDER", openrouter)
+
+    def test_blocking_count_covers_every_provider_path(self):
+        count = self.step("review", "Count blocking findings on the head commit")
+        self.assertIn("steps.token.outputs.present == 'true'", count)
+        self.assertIn("steps.opencode.outputs.ran == 'true'", count)
+        self.assertIn("needs.review-pass.outputs.ran == 'true'", count)
 
 
 if __name__ == "__main__":
