@@ -13,16 +13,19 @@ on:
         required: false
         default: v1
       review_provider:
-        description: AI review backend, "claude" (default) or "openrouter".
+        description: AI review backend, "google" (default, Antigravity CLI), "claude", or "openrouter".
         type: string
         required: false
-        default: claude
+        default: google
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Enables the AI review and the review-fix loop. Without it those steps are skipped.
         required: false
       OPENROUTER_API_KEY:
         description: OpenRouter key for review_provider=openrouter. Without it the AI review and review-fix loop are skipped.
+        required: false
+      ANTIGRAVITY_OAUTH_TOKEN:
+        description: Antigravity CLI credential JSON for review_provider=google. Without it the AI review and review-fix loop are skipped.
         required: false
       PR_GATE_PUSH_TOKEN:
         description: Classic PAT (repo scope) that pushes review fixes, so the push re-runs the gate.
@@ -211,9 +214,9 @@ jobs:
   review-pass:
     needs: classify
     if: needs.classify.outputs.tier == '3' && github.event.pull_request.draft == false
-    # OpenRouter reviews read a large diff through Claude Code and can pass the slim job's 15-minute cap.
-    runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}
-    timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}
+    # Non-Claude reviews read a large diff through a CLI and can pass the slim job's 15-minute cap.
+    runs-on: ${{ inputs.review_provider != 'claude' && 'ubuntu-latest' || 'ubuntu-slim' }}
+    timeout-minutes: ${{ inputs.review_provider != 'claude' && 30 || 15 }}
     outputs:
       ran: ${{ steps.claudecode.outputs.ran }}
     strategy:
@@ -227,19 +230,19 @@ jobs:
     steps:
       - name: Check for the Claude review token
         id: token
-        if: inputs.review_provider != 'openrouter'
+        if: inputs.review_provider == 'claude'
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping AI review"; fi
       - uses: actions/checkout@v4
-        if: inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true'
+        if: inputs.review_provider != 'claude' || steps.token.outputs.present == 'true'
         with:
           fetch-depth: 1
-          persist-credentials: ${{ inputs.review_provider != 'openrouter' }}
+          persist-credentials: ${{ inputs.review_provider == 'claude' }}
       - name: Remove any findings.json the PR itself carries
-        if: inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true'
+        if: inputs.review_provider != 'claude' || steps.token.outputs.present == 'true'
         run: rm -f findings.json
       - name: Install Claude Code
         if: inputs.review_provider == 'openrouter'
@@ -250,8 +253,8 @@ jobs:
           cd "$dir"
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347
           claude --version
-      - name: Prepare the PR diff for Claude Code
-        if: inputs.review_provider == 'openrouter'
+      - name: Prepare the PR diff for the review CLI
+        if: inputs.review_provider != 'claude'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -260,14 +263,14 @@ jobs:
           mkdir .pr-gate-input
           gh pr diff "$PR" > .pr-gate-input/diff.patch
       - name: Remove repository agent config and instructions
-        if: inputs.review_provider == 'openrouter'
+        if: inputs.review_provider != 'claude'
         run: |
           find . -path ./.git -prune -o \
             \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode -o -name .claude -o -name .mcp.json \) \
             -prune -exec rm -rf -- {} +
       - name: Install Bun (pinned hash; npm registry, then GitHub release)
         id: bun
-        if: steps.token.outputs.present == 'true' && inputs.review_provider != 'openrouter'
+        if: steps.token.outputs.present == 'true' && inputs.review_provider == 'claude'
         env:
           # Must match the bun-version pinned inside the agent action release used below.
           BUN_VERSION: "1.3.14"
@@ -291,7 +294,7 @@ jobs:
           "$bin" --version
           echo "path=$bin" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@5eb090f3c3afd701a0672cd32981197ca27688f6 # v1.0.253
-        if: steps.token.outputs.present == 'true' && inputs.review_provider != 'openrouter'
+        if: steps.token.outputs.present == 'true' && inputs.review_provider == 'claude'
         with:
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -337,10 +340,12 @@ jobs:
             --model claude-opus-5-5
             --max-turns 60
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob,Write"
-      - name: Review with Claude Code
+      - name: Review with the AI provider
         id: claudecode
-        if: inputs.review_provider == 'openrouter'
+        if: inputs.review_provider != 'claude'
         env:
+          REVIEW_PROVIDER: ${{ inputs.review_provider }}
+          ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ""
@@ -388,15 +393,31 @@ jobs:
 
             Silence beats noise: include nothing you have not verified.
         run: |
-          if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
-            echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
-            echo "ran=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
-          claude -p "$PROMPT" --output-format text --model google/gemini-4-neon --max-turns 60 \
-            --allowedTools "Read,Grep,Glob" \
-            > "$RUNNER_TEMP/claude-answer.txt"
+          if [ "$REVIEW_PROVIDER" = "google" ]; then
+            if [ -z "$ANTIGRAVITY_OAUTH_TOKEN" ]; then
+              echo "::notice::ANTIGRAVITY_OAUTH_TOKEN is not set; skipping AI review"
+              echo "ran=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            mkdir -p "$HOME/.gemini/antigravity-cli"
+            printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+            chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
+              --mode auto \
+              --settings '{"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}' \
+              > "$RUNNER_TEMP/claude-answer.txt"
+          else
+            if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
+              echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
+              echo "ran=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            claude -p "$PROMPT" --output-format text --model google/gemini-4-neon --max-turns 60 \
+              --allowedTools "Read,Grep,Glob" \
+              > "$RUNNER_TEMP/claude-answer.txt"
+          fi
           echo "ran=true" >> "$GITHUB_OUTPUT"
       - name: Check out the gate scripts
         if: steps.claudecode.outputs.ran == 'true'
@@ -472,9 +493,9 @@ jobs:
     if: >-
       !cancelled() && needs.classify.result == 'success' &&
       needs.classify.outputs.tier != '0' && github.event.pull_request.draft == false
-    # OpenRouter reviews read a large diff through Claude Code and can pass the slim job's 15-minute cap.
-    runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}
-    timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}
+    # Non-Claude reviews read a large diff through a CLI and can pass the slim job's 15-minute cap.
+    runs-on: ${{ inputs.review_provider != 'claude' && 'ubuntu-latest' || 'ubuntu-slim' }}
+    timeout-minutes: ${{ inputs.review_provider != 'claude' && 30 || 15 }}
     permissions:
       contents: read
       pull-requests: write
@@ -487,20 +508,20 @@ jobs:
     steps:
       - name: Check for the Claude review token
         id: token
-        if: inputs.review_provider != 'openrouter'
+        if: inputs.review_provider == 'claude'
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping AI review"; fi
       - uses: actions/checkout@v4
-        if: inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true'
+        if: inputs.review_provider != 'claude' || steps.token.outputs.present == 'true'
         with:
           fetch-depth: 1
-          persist-credentials: ${{ inputs.review_provider != 'openrouter' }}
+          persist-credentials: ${{ inputs.review_provider == 'claude' }}
       - name: Install Bun (pinned hash; npm registry, then GitHub release)
         id: bun
-        if: steps.token.outputs.present == 'true' && env.TIER != '3' && inputs.review_provider != 'openrouter'
+        if: steps.token.outputs.present == 'true' && env.TIER != '3' && inputs.review_provider == 'claude'
         env:
           # Must match the bun-version pinned inside the agent action release used below.
           BUN_VERSION: "1.3.14"
@@ -524,7 +545,7 @@ jobs:
           "$bin" --version
           echo "path=$bin" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@5eb090f3c3afd701a0672cd32981197ca27688f6 # v1.0.253
-        if: steps.token.outputs.present == 'true' && env.TIER != '3' && inputs.review_provider != 'openrouter'
+        if: steps.token.outputs.present == 'true' && env.TIER != '3' && inputs.review_provider == 'claude'
         with:
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -584,8 +605,8 @@ jobs:
           cd "$dir"
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347
           claude --version
-      - name: Prepare the PR diff for Claude Code
-        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+      - name: Prepare the PR diff for the review CLI
+        if: inputs.review_provider != 'claude' && env.TIER != '3'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -594,15 +615,17 @@ jobs:
           mkdir .pr-gate-input
           gh pr diff "$PR" > .pr-gate-input/diff.patch
       - name: Remove repository agent config and instructions
-        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+        if: inputs.review_provider != 'claude' && env.TIER != '3'
         run: |
           find . -path ./.git -prune -o \
             \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode -o -name .claude -o -name .mcp.json \) \
             -prune -exec rm -rf -- {} +
-      - name: Review with Claude Code
+      - name: Review with the AI provider
         id: claudecode
-        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+        if: inputs.review_provider != 'claude' && env.TIER != '3'
         env:
+          REVIEW_PROVIDER: ${{ inputs.review_provider }}
+          ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ""
@@ -656,47 +679,63 @@ jobs:
 
             Silence beats noise: include nothing you have not verified.
         run: |
-          if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
-            echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
-            echo "ran=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
-          claude -p "$PROMPT" --output-format text --model google/gemini-4-neon --max-turns 60 \
-            --allowedTools "Read,Grep,Glob" \
-            > "$RUNNER_TEMP/claude-answer.txt"
+          if [ "$REVIEW_PROVIDER" = "google" ]; then
+            if [ -z "$ANTIGRAVITY_OAUTH_TOKEN" ]; then
+              echo "::notice::ANTIGRAVITY_OAUTH_TOKEN is not set; skipping AI review"
+              echo "ran=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            mkdir -p "$HOME/.gemini/antigravity-cli"
+            printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+            chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
+              --mode auto \
+              --settings '{"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}' \
+              > "$RUNNER_TEMP/claude-answer.txt"
+          else
+            if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
+              echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
+              echo "ran=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            claude -p "$PROMPT" --output-format text --model google/gemini-4-neon --max-turns 60 \
+              --allowedTools "Read,Grep,Glob" \
+              > "$RUNNER_TEMP/claude-answer.txt"
+          fi
           echo "ran=true" >> "$GITHUB_OUTPUT"
       - name: Require both T3 review passes
         if: >-
           env.TIER == '3' && needs.review-pass.result != 'success' &&
-          (inputs.review_provider == 'openrouter' || steps.token.outputs.present == 'true')
+          (inputs.review_provider != 'claude' || steps.token.outputs.present == 'true')
         env:
           PASS_RESULT: ${{ needs.review-pass.result }}
         run: |
           echo "::error::A T3 review pass concluded '$PASS_RESULT'; there is nothing to agree on."
           exit 1
-      - name: Note that a T3 OpenRouter review did not run
-        if: env.TIER == '3' && inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran != 'true'
-        run: echo "::notice::OPENROUTER_API_KEY is not set or the T3 review passes did not run; skipping AI review"
+      - name: Note that a T3 AI review did not run
+        if: env.TIER == '3' && inputs.review_provider != 'claude' && needs.review-pass.outputs.ran != 'true'
+        run: echo "::notice::The AI review key is not set or the T3 review passes did not run; skipping AI review"
       - uses: actions/download-artifact@v4
         if: >-
-          env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
-          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))
+          env.TIER == '3' && ((inputs.review_provider == 'claude' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))
         with:
           name: findings-pass-1
           path: ${{ runner.temp }}/pass-1
       - uses: actions/download-artifact@v4
         if: >-
-          env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
-          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))
+          env.TIER == '3' && ((inputs.review_provider == 'claude' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))
         with:
           name: findings-pass-2
           path: ${{ runner.temp }}/pass-2
       - name: Check out the gate scripts
         if: >-
-          (env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
-          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))) ||
-          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.claudecode.outputs.ran == 'true')
+          (env.TIER == '3' && ((inputs.review_provider == 'claude' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))) ||
+          (env.TIER != '3' && inputs.review_provider != 'claude' && steps.claudecode.outputs.ran == 'true')
         uses: actions/checkout@v4
         with:
           repository: Hus-Mek/pr-gate-action
@@ -706,9 +745,9 @@ jobs:
           persist-credentials: false
       - name: Install the gate scripts and the base branch's policy
         if: >-
-          (env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
-          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))) ||
-          (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.claudecode.outputs.ran == 'true')
+          (env.TIER == '3' && ((inputs.review_provider == 'claude' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))) ||
+          (env.TIER != '3' && inputs.review_provider != 'claude' && steps.claudecode.outputs.ran == 'true')
         env:
           BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ github.token }}
@@ -741,8 +780,8 @@ jobs:
           git checkout -q HEAD -- "$src" 2>/dev/null || true
       - name: Post the findings both passes agree on
         if: >-
-          env.TIER == '3' && ((inputs.review_provider != 'openrouter' && steps.token.outputs.present == 'true') ||
-          (inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true'))
+          env.TIER == '3' && ((inputs.review_provider == 'claude' && steps.token.outputs.present == 'true') ||
+          (inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -773,7 +812,9 @@ jobs:
           done < <(jq -c --arg sha "$HEAD_SHA" \
             '.[] | {commit_id: $sha, path, line, side: "RIGHT", body}' "$RUNNER_TEMP/agreed.json")
           summary="$RUNNER_TEMP/summary.md"
-          if [ "$PROVIDER" = "openrouter" ]; then passes="2 OpenRouter passes"; else passes="2 Opus passes"; fi
+          if [ "$PROVIDER" = "openrouter" ]; then passes="2 OpenRouter passes"
+          elif [ "$PROVIDER" = "google" ]; then passes="2 Google passes"
+          else passes="2 Opus passes"; fi
           {
             echo "pr-gate review (T3, $passes): $agreed agreed findings ($posted posted inline)," \
               "$dropped dropped for lack of agreement between the passes."
@@ -784,7 +825,7 @@ jobs:
           } > "$summary"
           cat "$summary"
           gh pr comment "$PR" --body-file "$summary"
-          if [ "$PROVIDER" = "openrouter" ] && [ "$failed_blocking" -gt 0 ]; then
+          if [ "$PROVIDER" != "claude" ] && [ "$failed_blocking" -gt 0 ]; then
             echo "::error::$failed_blocking blocking finding(s) could not be posted inline; the gate fails so they cannot go unseen."
             exit 1
           fi
@@ -793,12 +834,13 @@ jobs:
         run: |
           python3 "$RUNNER_TEMP/gate/findings_from_answer" "$RUNNER_TEMP/claude-answer.txt" \
             --out findings.json
-      - name: Post the OpenRouter findings
+      - name: Post the AI review findings
         if: steps.claudecode.outputs.ran == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PROVIDER: ${{ inputs.review_provider }}
         run: |
           count=$(jq length findings.json)
           unposted="$RUNNER_TEMP/unposted.md"
@@ -820,11 +862,12 @@ jobs:
           done < <(jq -c --arg sha "$HEAD_SHA" \
             '.[] | {commit_id: $sha, path, line, side: "RIGHT", body}' findings.json)
           summary="$RUNNER_TEMP/summary.md"
+          if [ "$PROVIDER" = "google" ]; then label="Google"; else label="OpenRouter"; fi
           {
             if [ "$count" -eq 0 ]; then
-              echo "pr-gate review (T${TIER}, OpenRouter): no confirmed issues"
+              echo "pr-gate review (T${TIER}, ${label}): no confirmed issues"
             else
-              echo "pr-gate review (T${TIER}, OpenRouter): $count findings ($posted posted inline)."
+              echo "pr-gate review (T${TIER}, ${label}): $count findings ($posted posted inline)."
             fi
             if [ -s "$unposted" ]; then
               printf '\nFindings that could not be placed on a diff line:\n\n'
@@ -842,7 +885,7 @@ jobs:
         id: blocking
         if: >-
           steps.token.outputs.present == 'true' || steps.claudecode.outputs.ran == 'true' ||
-          (env.TIER == '3' && inputs.review_provider == 'openrouter' && needs.review-pass.outputs.ran == 'true')
+          (env.TIER == '3' && inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -902,12 +945,16 @@ jobs:
         env:
           REVIEW_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           OPENROUTER_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTIGRAVITY_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           PUSH_TOKEN: ${{ secrets.PR_GATE_PUSH_TOKEN }}
           PROVIDER: ${{ inputs.review_provider }}
         run: |
           if [ "$PROVIDER" = openrouter ]; then
             if [ -n "$OPENROUTER_KEY" ] && [ -n "$PUSH_TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
             else echo "::notice::OPENROUTER_API_KEY or PR_GATE_PUSH_TOKEN is not set; skipping the review-fix loop"; fi
+          elif [ "$PROVIDER" = google ]; then
+            if [ -n "$ANTIGRAVITY_TOKEN" ] && [ -n "$PUSH_TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+            else echo "::notice::ANTIGRAVITY_OAUTH_TOKEN or PR_GATE_PUSH_TOKEN is not set; skipping the review-fix loop"; fi
           elif [ -n "$REVIEW_TOKEN" ] && [ -n "$PUSH_TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::CLAUDE_CODE_OAUTH_TOKEN or PR_GATE_PUSH_TOKEN is not set; skipping the review-fix loop"; fi
       # The head branch, not the merge commit. The agent and the repo's tests run in this job, and
@@ -1018,7 +1065,7 @@ jobs:
           fi
       - name: Install Bun (pinned hash; npm registry, then GitHub release)
         id: bun
-        if: steps.findings.outputs.ready == 'true' && inputs.review_provider != 'openrouter'
+        if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'claude'
         env:
           # Must match the bun-version pinned inside the agent action release used below.
           BUN_VERSION: "1.3.14"
@@ -1043,7 +1090,7 @@ jobs:
           echo "path=$bin" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@5eb090f3c3afd701a0672cd32981197ca27688f6 # v1.0.253
         id: claude
-        if: steps.findings.outputs.ready == 'true' && inputs.review_provider != 'openrouter'
+        if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'claude'
         continue-on-error: true
         with:
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
@@ -1087,11 +1134,13 @@ jobs:
           cd "$dir"
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347
           claude --version
-      - name: Fix the blocking findings with OpenRouter
-        id: openrouter
-        if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'openrouter'
+      - name: Fix the blocking findings with the AI provider
+        id: provider
+        if: steps.findings.outputs.ready == 'true' && inputs.review_provider != 'claude'
         continue-on-error: true
         env:
+          REVIEW_PROVIDER: ${{ inputs.review_provider }}
+          ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ""
@@ -1128,15 +1177,26 @@ jobs:
             8. Do not push.
         run: |
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
-          claude -p "$PROMPT" --model google/gemini-4-neon --max-turns 60 \
-            --allowedTools "Read,Edit,Write,Grep,Glob,Bash(git add:*),Bash(git commit:*),Bash(git diff:*),Bash(git status:*),Bash(uv run pytest:*),Bash(uv run python -m pytest:*),Bash(python -m pytest:*),Bash(python -m unittest:*),Bash(python3 -m pytest:*),Bash(python3 -m unittest:*),Bash(npm test:*)" \
-            > "$RUNNER_TEMP/openrouter-fix.log" 2>&1
+          if [ "$REVIEW_PROVIDER" = "google" ]; then
+            mkdir -p "$HOME/.gemini/antigravity-cli"
+            printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+            chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash >> "$RUNNER_TEMP/provider-fix.log" 2>&1
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
+              --mode auto \
+              --settings '{"permissions":{"allow":["write_file(*)","command(git)","command(uv)","command(pytest)","command(python -m pytest)","command(python -m unittest)","command(python3 -m pytest)","command(python3 -m unittest)","command(npm test)"],"deny":["read_url(*)","execute_url(*)","mcp(*)"]}}' \
+              >> "$RUNNER_TEMP/provider-fix.log" 2>&1
+          else
+            claude -p "$PROMPT" --model google/gemini-4-neon --max-turns 60 \
+              --allowedTools "Read,Edit,Write,Grep,Glob,Bash(git add:*),Bash(git commit:*),Bash(git diff:*),Bash(git status:*),Bash(uv run pytest:*),Bash(uv run python -m pytest:*),Bash(python -m pytest:*),Bash(python -m unittest:*),Bash(python3 -m pytest:*),Bash(python3 -m unittest:*),Bash(npm test:*)" \
+              > "$RUNNER_TEMP/provider-fix.log" 2>&1
+          fi
       - name: Verify the fix commit
         id: verify
         if: steps.findings.outputs.ready == 'true'
         env:
           START: ${{ steps.rounds.outputs.start }}
-          AGENT_OUTCOME: ${{ inputs.review_provider == 'openrouter' && steps.openrouter.outcome || steps.claude.outcome }}
+          AGENT_OUTCOME: ${{ inputs.review_provider != 'claude' && steps.provider.outcome || steps.claude.outcome }}
         run: |
           gate="$RUNNER_TEMP/gate"
           refuse() {
@@ -1166,17 +1226,17 @@ jobs:
           echo "ok=true" >> "$GITHUB_OUTPUT"
       # The agent's transcript, so a refusal can be diagnosed without re-running the agent.
       - uses: actions/upload-artifact@v4
-        if: steps.verify.outputs.refused == 'true' && inputs.review_provider != 'openrouter' && steps.claude.outputs.execution_file != ''
+        if: steps.verify.outputs.refused == 'true' && inputs.review_provider == 'claude' && steps.claude.outputs.execution_file != ''
         with:
           name: review-fix-agent-log
           path: ${{ steps.claude.outputs.execution_file }}
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: steps.verify.outputs.refused == 'true' && inputs.review_provider == 'openrouter'
+        if: steps.verify.outputs.refused == 'true' && inputs.review_provider != 'claude'
         with:
           name: review-fix-agent-log
-          path: ${{ runner.temp }}/openrouter-fix.log
+          path: ${{ runner.temp }}/provider-fix.log
           if-no-files-found: warn
           retention-days: 7
       - name: Bundle the fix commit
