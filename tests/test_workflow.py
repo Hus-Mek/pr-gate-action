@@ -297,7 +297,7 @@ class OpenRouterReviewTest(unittest.TestCase):
             self.assertIn("antigravity.google/cli/install.sh", step, job)
             self.assertIn('-p "$PROMPT" --output-format json --model gemini-4-neon-high', step, job)
             self.assertIn("--json-schema", step, job)
-            self.assertIn(".structured_output // empty", step, job)
+            self.assertIn(".structured_output.findings // empty", step, job)
             self.assertNotIn("--mode auto", step, job)
             self.assertIn("ANTIGRAVITY_OAUTH_TOKEN is not set; skipping AI review", step, job)
         fix_agent = self.step("fix", "Fix the blocking findings with the AI provider")
