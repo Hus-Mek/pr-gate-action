@@ -1,7 +1,8 @@
-"""Read a pr-gate review answer (Claude stream-json or OpenCode plain text) as findings.
+"""Read a pr-gate review answer (Claude stream-json or OpenRouter plain text) as findings.
 
-The Claude path's later steps read findings.json written by the agent's Write tool. The OpenCode
-path asks for the same JSON list in the final answer, so this turns that answer into the same file.
+The Claude action path's later steps read findings.json written by the agent's Write tool. The
+OpenRouter path (Claude Code CLI) asks for the same JSON list in the final answer, so this turns
+that answer into the same file.
 """
 
 from __future__ import annotations
@@ -97,7 +98,7 @@ def main() -> None:
     except (OSError, ValueError) as error:
         sys.exit(f"::error::Could not read the review answer: {error}")
     args.out.write_text(json.dumps(findings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"OpenCode reported {len(findings)} finding(s).")
+    print(f"OpenRouter review reported {len(findings)} finding(s).")
 
 
 if __name__ == "__main__":

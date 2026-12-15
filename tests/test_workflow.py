@@ -250,55 +250,43 @@ class OpenRouterReviewTest(unittest.TestCase):
             r"review_provider:\n(?:        .*\n)*        default: claude\n",
         )
 
-    def test_only_the_opencode_and_fix_agent_steps_get_the_optional_key(self):
+    def test_only_the_claude_code_review_and_fix_agent_steps_get_the_optional_key(self):
         self.assertEqual(self.text.count("secrets.OPENROUTER_API_KEY"), 4)
         for job in ("review-pass", "review"):
-            step = self.step(job, "Review with OpenCode")
-            self.assertIn("OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}", step)
-            self.assertIn("OPENCODE_CONFIG_CONTENT:", step)
+            step = self.step(job, "Review with Claude Code")
+            self.assertIn("ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}", step)
+            self.assertIn("ANTHROPIC_BASE_URL: https://openrouter.ai/api", step)
+            self.assertIn('ANTHROPIC_API_KEY: ""', step)
+            self.assertIn("ANTHROPIC_MODEL: google/gemini-4-neon", step)
             self.assertEqual(re.findall(r"secrets\.[A-Z_]+", step), ["secrets.OPENROUTER_API_KEY"], job)
             self.assertNotIn("GH_TOKEN", step, job)
             self.assertNotIn("github.token", step, job)
             self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", step, job)
-            self.assertIn("opencode run --pure --model openrouter/deepseek/deepseek-v4.1-flash-1214", step)
+            self.assertIn("claude -p", step)
+            self.assertIn("--model google/gemini-4-neon", step)
+            self.assertIn('--allowedTools "Read,Grep,Glob"', step)
         fix_agent = self.step("fix", "Fix the blocking findings with OpenRouter")
         self.assertEqual(re.findall(r"secrets\.[A-Z_]+", fix_agent), ["secrets.OPENROUTER_API_KEY"])
         self.assertNotIn("GH_TOKEN", fix_agent)
         self.assertNotIn("github.token", fix_agent)
         self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", fix_agent)
 
-    def test_opencode_model_provider_and_config_are_pinned(self):
-        needles = (
-            '"model": "openrouter/deepseek/deepseek-v4.1-flash-1214"',
-            '"small_model": "openrouter/deepseek/deepseek-v4.1-flash-1214"',
-            '"$schema": "https://opencode.ai/config.json"',
-            '"npm": "@ai-sdk/openai-compatible"',
-            '"baseURL": "https://openrouter.ai/api/v1"',
-            '"apiKey": "{env:OPENROUTER_API_KEY}"',
-            '"share": "disabled"',
-            '"autoupdate": false',
-            '"options": {"provider": {"data_collection": "deny"}}',
-            '"*": "deny"',
-            '"read": "allow"',
-            '"grep": "allow"',
-            '"glob": "allow"',
-            '"edit": "deny"',
-            '"write": "deny"',
-            '"bash": "deny"',
-            '"webfetch": "deny"',
-            '"websearch": "deny"',
-            '"task": "deny"',
-            '"external_directory": "deny"',
-        )
+    def test_claude_code_review_model_and_tools_are_pinned(self):
         for job in ("review-pass", "review"):
-            step = self.step(job, "Review with OpenCode")
-            for needle in needles:
-                self.assertIn(needle, step, f"{job}: {needle}")
+            step = self.step(job, "Review with Claude Code")
+            self.assertIn("ANTHROPIC_MODEL: google/gemini-4-neon", step, job)
+            self.assertIn("--model google/gemini-4-neon", step, job)
+            self.assertIn("--output-format text", step, job)
+            self.assertIn('--allowedTools "Read,Grep,Glob"', step, job)
+            self.assertNotIn("OPENCODE_CONFIG_CONTENT", step, job)
             self.assertIn(
-                "npm install --global --no-fund --no-audit opencode-ai@1.18.31",
+                "npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347",
                 self.jobs[job],
                 job,
             )
+            cleanup = self.step(job, "Remove repository agent config and instructions")
+            self.assertIn("-name CLAUDE.md", cleanup, job)
+            self.assertIn("-name .claude", cleanup, job)
 
     def test_claude_only_steps_are_disabled_for_openrouter(self):
         for job in ("review-pass", "review"):
@@ -318,35 +306,35 @@ class OpenRouterReviewTest(unittest.TestCase):
             claude = next(step for step in steps(self.jobs[job]) if "uses: anthropics/claude-code-action@" in step)
             if job == "review-pass":
                 self.assertIn("findings.json", claude, job)
-            opencode = self.step(job, "Review with OpenCode")
-            self.assertIn("Do not post anything to GitHub", opencode, job)
-            self.assertIn("JSON list of objects", opencode, job)
-            self.assertNotIn("mcp__github_inline_comment", opencode, job)
-            self.assertNotIn("gh pr comment", opencode, job)
+            review = self.step(job, "Review with Claude Code")
+            self.assertIn("Do not post anything to GitHub", review, job)
+            self.assertIn("JSON list of objects", review, job)
+            self.assertNotIn("mcp__github_inline_comment", review, job)
+            self.assertNotIn("gh pr comment", review, job)
 
     def test_missing_key_is_skipped_and_empty_answers_fail_closed(self):
         for job in ("review-pass", "review"):
-            opencode = self.step(job, "Review with OpenCode")
-            self.assertIn('if [ -z "$OPENROUTER_API_KEY" ]; then', opencode, job)
-            self.assertIn("::notice::OPENROUTER_API_KEY is not set; skipping AI review", opencode, job)
-            self.assertIn('echo "ran=false" >> "$GITHUB_OUTPUT"', opencode, job)
-            self.assertIn('echo "ran=true" >> "$GITHUB_OUTPUT"', opencode, job)
-            self.assertLess(opencode.index("ran=false"), opencode.index("opencode run"), job)
-            parse = self.step(job, "Parse the OpenCode answer")
-            self.assertIn("if: steps.opencode.outputs.ran == 'true'", parse, job)
+            review = self.step(job, "Review with Claude Code")
+            self.assertIn('if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then', review, job)
+            self.assertIn("::notice::OPENROUTER_API_KEY is not set; skipping AI review", review, job)
+            self.assertIn('echo "ran=false" >> "$GITHUB_OUTPUT"', review, job)
+            self.assertIn('echo "ran=true" >> "$GITHUB_OUTPUT"', review, job)
+            self.assertLess(review.index("ran=false"), review.index("claude -p"), job)
+            parse = self.step(job, "Parse the Claude Code answer")
+            self.assertIn("if: steps.claudecode.outputs.ran == 'true'", parse, job)
             self.assertIn("findings_from_answer", parse, job)
             self.assertIn("--out findings.json", parse, job)
 
-    def test_review_pass_uploads_opencode_findings_for_the_agree_step(self):
+    def test_review_pass_uploads_claude_code_findings_for_the_agree_step(self):
         review_pass = self.jobs["review-pass"]
         self.assertIn("findings_from_answer", review_pass)
         upload = next(step for step in steps(review_pass) if "actions/upload-artifact@v4" in step)
-        self.assertIn("steps.opencode.outputs.ran == 'true'", upload)
+        self.assertIn("steps.claudecode.outputs.ran == 'true'", upload)
         require = self.step("review-pass", "Require findings.json")
-        self.assertIn("steps.opencode.outputs.ran == 'true'", require)
+        self.assertIn("steps.claudecode.outputs.ran == 'true'", require)
         self.assertIn("findings-pass-${{ matrix.pass }}", upload)
 
-    def test_t3_review_downloads_and_agrees_both_opencode_passes(self):
+    def test_t3_review_downloads_and_agrees_both_claude_code_passes(self):
         review = self.jobs["review"]
         for number in (1, 2):
             download = next(
@@ -363,12 +351,12 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("$RUNNER_TEMP/pass-2/findings.json", post)
         self.assertIn("$RUNNER_TEMP/gate/agree", post)
 
-    def test_t1_t2_opencode_findings_are_posted_with_provider_label(self):
-        parse = self.step("review", "Parse the OpenCode answer")
+    def test_t1_t2_claude_code_findings_are_posted_with_provider_label(self):
+        parse = self.step("review", "Parse the Claude Code answer")
         self.assertIn("findings_from_answer", parse)
         self.assertIn("--out findings.json", parse)
         post = self.step("review", "Post the OpenRouter findings")
-        self.assertIn("if: steps.opencode.outputs.ran == 'true'", post)
+        self.assertIn("if: steps.claudecode.outputs.ran == 'true'", post)
         self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha }}", post)
         self.assertIn("pulls/$PR/comments", post)
         self.assertIn("gh pr comment", post)
@@ -376,15 +364,15 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("no confirmed issues", post)
         self.assertIn("findings.json", post)
 
-    def test_review_pass_opencode_checks_out_gate_scripts_only_when_it_ran(self):
+    def test_review_pass_claude_code_checks_out_gate_scripts_only_when_it_ran(self):
         review_pass = self.jobs["review-pass"]
         self.assertIn(GATE_CHECKOUT, review_pass)
         checkout = next(step for step in steps(review_pass) if GATE_CHECKOUT in step)
-        self.assertIn("if: steps.opencode.outputs.ran == 'true'", checkout)
+        self.assertIn("if: steps.claudecode.outputs.ran == 'true'", checkout)
         install = self.step("review-pass", "Install the gate scripts and the base branch's policy")
-        self.assertIn("if: steps.opencode.outputs.ran == 'true'", install)
+        self.assertIn("if: steps.claudecode.outputs.ran == 'true'", install)
         install_review = self.step("review", "Install the gate scripts and the base branch's policy")
-        self.assertIn("steps.opencode.outputs.ran == 'true'", install_review)
+        self.assertIn("steps.claudecode.outputs.ran == 'true'", install_review)
         self.assertIn("needs.review-pass.outputs.ran == 'true'", install_review)
         self.assertIn("steps.token.outputs.present == 'true'", install_review)
 
@@ -417,7 +405,7 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("ANTHROPIC_BASE_URL: https://openrouter.ai/api", agent)
         self.assertIn("ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}", agent)
         self.assertIn("claude -p", agent)
-        self.assertIn("--model deepseek/deepseek-v4.1-flash-1214", agent)
+        self.assertIn("--model google/gemini-4-neon", agent)
         self.assertIn("Read,Edit,Write,Grep,Glob", agent)
         self.assertIn("even if the repo's agent instructions", agent)
         self.assertNotIn("fix job is skipped", self.text)
@@ -444,7 +432,7 @@ class OpenRouterReviewTest(unittest.TestCase):
     def test_blocking_count_covers_every_provider_path(self):
         count = self.step("review", "Count blocking findings on the head commit")
         self.assertIn("steps.token.outputs.present == 'true'", count)
-        self.assertIn("steps.opencode.outputs.ran == 'true'", count)
+        self.assertIn("steps.claudecode.outputs.ran == 'true'", count)
         self.assertIn("needs.review-pass.outputs.ran == 'true'", count)
 
 
