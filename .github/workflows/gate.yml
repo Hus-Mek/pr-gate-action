@@ -404,10 +404,12 @@ jobs:
             printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
-              --mode auto \
+            SCHEMA='{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}'
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model gemini-4-neon-high \
+              --json-schema "$SCHEMA" \
               --settings '{"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}' \
-              > "$RUNNER_TEMP/claude-answer.txt"
+              > "$RUNNER_TEMP/agy-answer.json"
+            jq -ce '.structured_output // empty' "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"
           else
             if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
               echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
@@ -690,10 +692,12 @@ jobs:
             printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
-              --mode auto \
+            SCHEMA='{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}'
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model gemini-4-neon-high \
+              --json-schema "$SCHEMA" \
               --settings '{"permissions":{"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}' \
-              > "$RUNNER_TEMP/claude-answer.txt"
+              > "$RUNNER_TEMP/agy-answer.json"
+            jq -ce '.structured_output // empty' "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"
           else
             if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
               echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
@@ -1183,7 +1187,6 @@ jobs:
             chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash >> "$RUNNER_TEMP/provider-fix.log" 2>&1
             "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
-              --mode auto \
               --settings '{"permissions":{"allow":["write_file(*)","command(git)","command(uv)","command(pytest)","command(python -m pytest)","command(python -m unittest)","command(python3 -m pytest)","command(python3 -m unittest)","command(npm test)"],"deny":["read_url(*)","execute_url(*)","mcp(*)"]}}' \
               >> "$RUNNER_TEMP/provider-fix.log" 2>&1
           else

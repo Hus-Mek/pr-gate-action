@@ -295,11 +295,15 @@ class OpenRouterReviewTest(unittest.TestCase):
             self.assertIn('if [ "$REVIEW_PROVIDER" = "google" ]; then', step, job)
             self.assertIn("antigravity-oauth-token", step, job)
             self.assertIn("antigravity.google/cli/install.sh", step, job)
-            self.assertIn('-p "$PROMPT" --output-format text --model gemini-4-neon-high', step, job)
+            self.assertIn('-p "$PROMPT" --output-format json --model gemini-4-neon-high', step, job)
+            self.assertIn("--json-schema", step, job)
+            self.assertIn(".structured_output // empty", step, job)
+            self.assertNotIn("--mode auto", step, job)
             self.assertIn("ANTIGRAVITY_OAUTH_TOKEN is not set; skipping AI review", step, job)
         fix_agent = self.step("fix", "Fix the blocking findings with the AI provider")
         self.assertIn('if [ "$REVIEW_PROVIDER" = "google" ]; then', fix_agent)
         self.assertIn("antigravity-oauth-token", fix_agent)
+        self.assertNotIn("--mode auto", fix_agent)
         self.assertIn("gemini-4-neon-high", fix_agent)
 
     def test_claude_code_review_model_and_tools_are_pinned(self):
