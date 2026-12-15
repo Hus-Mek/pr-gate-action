@@ -236,8 +236,8 @@ class OpenRouterReviewTest(unittest.TestCase):
             r"review_provider:\n(?:        .*\n)*        default: claude\n",
         )
 
-    def test_only_the_opencode_step_gets_the_optional_key(self):
-        self.assertEqual(self.text.count("secrets.OPENROUTER_API_KEY"), 2)
+    def test_only_the_opencode_and_fix_agent_steps_get_the_optional_key(self):
+        self.assertEqual(self.text.count("secrets.OPENROUTER_API_KEY"), 4)
         for job in ("review-pass", "review"):
             step = self.step(job, "Review with OpenCode")
             self.assertIn("OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}", step)
@@ -247,6 +247,11 @@ class OpenRouterReviewTest(unittest.TestCase):
             self.assertNotIn("github.token", step, job)
             self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", step, job)
             self.assertIn("opencode run --pure --model openrouter/deepseek/deepseek-v4.1-flash-1214", step)
+        fix_agent = self.step("fix", "Fix the blocking findings with OpenRouter")
+        self.assertEqual(re.findall(r"secrets\.[A-Z_]+", fix_agent), ["secrets.OPENROUTER_API_KEY"])
+        self.assertNotIn("GH_TOKEN", fix_agent)
+        self.assertNotIn("github.token", fix_agent)
+        self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", fix_agent)
 
     def test_opencode_model_provider_and_config_are_pinned(self):
         needles = (
@@ -384,12 +389,26 @@ class OpenRouterReviewTest(unittest.TestCase):
             self.assertNotIn("GH_TOKEN", step, job)
             self.assertNotIn("x-access-token", step, job)
 
-    def test_fix_job_is_skipped_for_openrouter_with_a_notice(self):
-        self.assertIn("inputs.review_provider != 'openrouter'", self.jobs["fix"].split("    runs-on:", 1)[0])
-        notice = self.step("review", "Note that the fix job is skipped on OpenRouter")
-        self.assertIn("steps.blocking.outputs.count > 0", notice)
-        self.assertIn("inputs.review_provider == 'openrouter'", notice)
-        self.assertIn("fix job is skipped", notice)
+    def test_fix_job_runs_on_openrouter(self):
+        self.assertNotIn("review_provider != 'openrouter'", self.jobs["fix"].split("    runs-on:", 1)[0])
+        token = self.step("fix", "Check for the review and push tokens")
+        self.assertIn('if [ "$PROVIDER" = openrouter ]; then', token)
+        self.assertIn("OPENROUTER_KEY", token)
+        self.assertIn("PR_GATE_PUSH_TOKEN", token)
+        install = self.step("fix", "Install Claude Code for the OpenRouter fix agent")
+        self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'openrouter'", install)
+        self.assertIn("@anthropic-ai/claude-code@2.1.347", install)
+        agent = self.step("fix", "Fix the blocking findings with OpenRouter")
+        self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'openrouter'", agent)
+        self.assertIn("ANTHROPIC_BASE_URL: https://openrouter.ai/api", agent)
+        self.assertIn("ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}", agent)
+        self.assertIn("claude -p", agent)
+        self.assertIn("--model deepseek/deepseek-v4.1-flash-1214", agent)
+        self.assertIn("Read,Edit,Write,Grep,Glob", agent)
+        self.assertIn("even if the repo's agent instructions", agent)
+        self.assertNotIn("fix job is skipped", self.text)
+        verify = self.step("fix", "Verify the fix commit")
+        self.assertIn("inputs.review_provider == 'openrouter' && steps.openrouter.outcome || steps.claude.outcome", verify)
         t3_notice = self.step("review", "Note that a T3 OpenRouter review did not run")
         self.assertIn("needs.review-pass.outputs.ran != 'true'", t3_notice)
         self.assertIn("inputs.review_provider == 'openrouter'", t3_notice)

@@ -112,7 +112,7 @@ skips the steps that need them.
 | Secret | Used by | What it is |
 |---|---|---|
 | `CLAUDE_CODE_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | OAuth token for the Claude review and fix agent. Without it, no Claude AI review runs. |
-| `OPENROUTER_API_KEY` | `review-pass`, `review` | OpenRouter API key for `review_provider: openrouter`. Without it, the OpenRouter review is skipped with a notice (it never counts as a pass). |
+| `OPENROUTER_API_KEY` | `review-pass`, `review`, `fix` | OpenRouter API key for `review_provider: openrouter`. Without it, the OpenRouter review and review-fix loop are skipped with a notice (a skipped review never counts as a pass). |
 | `PR_GATE_PUSH_TOKEN` | `push-fix` | A classic personal access token with only the `repo` scope. Pushes made with the workflow's own `GITHUB_TOKEN` do not trigger new workflow runs, so the fix would never be re-reviewed. Without it, the fix loop is skipped. |
 
 Pull requests from forks do not receive secrets, so they get `attribution` and `classify` only.
@@ -138,8 +138,10 @@ edit, bash, webfetch, websearch, task and external folders are denied, while rea
 are allowed; sharing is disabled and `data_collection` is denied. Repository OpenCode config,
 plugins and agent instructions are removed before the review runs, and only the OpenCode step
 receives `OPENROUTER_API_KEY` (never a GitHub token). A missing key skips the review with a
-notice; a crash or an empty or unreadable answer fails the job. `review_provider: openrouter`
-skips the `fix` job with a notice when blocking findings remain, so fix them by hand.
+notice; a crash or an empty or unreadable answer fails the job. With blocking findings on the
+head commit, the `fix` job runs the same fix prompt on DeepSeek through Claude Code CLI
+(`@anthropic-ai/claude-code@2.1.347`) pointed at OpenRouter, with the same tool permissions as the
+Claude fix agent; `push-fix` pushes the verified commit and the gate re-runs.
 
 ### Per-repository policy
 
