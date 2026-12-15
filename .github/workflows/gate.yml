@@ -446,6 +446,7 @@ jobs:
         if: steps.opencode.outputs.ran == 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Scripts come only from pr-gate-action. The policy comes from the base branch's
           # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
@@ -457,7 +458,8 @@ jobs:
           if [ -n "$BASE_REF" ]; then
             ref="origin/$BASE_REF"
             if ! git rev-parse -q --verify "$ref" >/dev/null; then
-              git fetch -q --depth=1 origin "$BASE_REF"
+              git fetch -q --depth=1 origin "$BASE_REF" || \
+                git fetch -q --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BASE_REF"
               ref=FETCH_HEAD
             fi
           fi
@@ -780,6 +782,7 @@ jobs:
           (env.TIER != '3' && inputs.review_provider == 'openrouter' && steps.opencode.outputs.ran == 'true')
         env:
           BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Scripts come only from pr-gate-action. The policy comes from the base branch's
           # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
@@ -791,7 +794,8 @@ jobs:
           if [ -n "$BASE_REF" ]; then
             ref="origin/$BASE_REF"
             if ! git rev-parse -q --verify "$ref" >/dev/null; then
-              git fetch -q --depth=1 origin "$BASE_REF"
+              git fetch -q --depth=1 origin "$BASE_REF" || \
+                git fetch -q --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BASE_REF"
               ref=FETCH_HEAD
             fi
           fi
