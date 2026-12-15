@@ -211,9 +211,9 @@ jobs:
   review-pass:
     needs: classify
     if: needs.classify.outputs.tier == '3' && github.event.pull_request.draft == false
-    runs-on: ubuntu-slim
-    # ubuntu-slim caps a job at 15 minutes. Review passes have taken under 2 minutes in practice.
-    timeout-minutes: 15
+    # OpenRouter reviews read a large diff through OpenCode and can pass the slim job's 15-minute cap.
+    runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}
+    timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}
     outputs:
       ran: ${{ steps.opencode.outputs.ran }}
     strategy:
@@ -507,9 +507,9 @@ jobs:
     if: >-
       !cancelled() && needs.classify.result == 'success' &&
       needs.classify.outputs.tier != '0' && github.event.pull_request.draft == false
-    runs-on: ubuntu-slim
-    # ubuntu-slim caps a job at 15 minutes. Reviews have taken under 3 minutes in practice.
-    timeout-minutes: 15
+    # OpenRouter reviews read a large diff through OpenCode and can pass the slim job's 15-minute cap.
+    runs-on: ${{ inputs.review_provider == 'openrouter' && 'ubuntu-latest' || 'ubuntu-slim' }}
+    timeout-minutes: ${{ inputs.review_provider == 'openrouter' && 30 || 15 }}
     permissions:
       contents: read
       pull-requests: write
