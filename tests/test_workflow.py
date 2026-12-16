@@ -300,6 +300,25 @@ class OpenRouterReviewTest(unittest.TestCase):
             r"review_provider:\n(?:        .*\n)*        default: google\n",
         )
 
+    def test_antigravity_model_input_defaults_and_reaches_every_cli_call(self):
+        match = re.search(r"^      antigravity_model:\n((?:        .*\n)+)", header(self.text), flags=re.MULTILINE)
+        self.assertIsNotNone(match)
+        block = match.group(1)
+        self.assertIn("        type: string\n", block)
+        self.assertIn("        required: false\n", block)
+        self.assertIn("        default: gemini-4-neon-high\n", block)
+        self.assertIn("agy --model", block)
+        self.assertIn("claude-opus-5-5-high", block)
+        for job in ("review-pass", "review"):
+            step = self.step(job, "Review with the AI provider")
+            self.assertIn("ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}", step, job)
+            self.assertIn('--model "$ANTIGRAVITY_MODEL"', step, job)
+            self.assertNotIn("--model gemini-4-neon-high", step, job)
+        fix_agent = self.step("fix", "Fix the blocking findings with the AI provider")
+        self.assertIn("ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}", fix_agent)
+        self.assertIn('--model "$ANTIGRAVITY_MODEL"', fix_agent)
+        self.assertNotIn("--model gemini-4-neon-high", fix_agent)
+
     def test_only_the_claude_code_review_and_fix_agent_steps_get_the_optional_key(self):
         self.assertEqual(self.text.count("secrets.OPENROUTER_API_KEY"), 4)
         for job in ("review-pass", "review"):
@@ -335,7 +354,7 @@ class OpenRouterReviewTest(unittest.TestCase):
             self.assertIn('if [ "$REVIEW_PROVIDER" = "google" ]; then', step, job)
             self.assertIn("antigravity-oauth-token", step, job)
             self.assertIn("antigravity.google/cli/install.sh", step, job)
-            self.assertIn('-p "$PROMPT" --output-format json --model gemini-4-neon-high', step, job)
+            self.assertIn('-p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL"', step, job)
             self.assertIn("--json-schema", step, job)
             self.assertIn("read_file(*)", step, job)
             self.assertIn(".structured_output.findings?", step, job)
@@ -347,7 +366,8 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("antigravity-oauth-token", fix_agent)
         self.assertIn("read_file(*)", fix_agent)
         self.assertNotIn("--mode auto", fix_agent)
-        self.assertIn("gemini-4-neon-high", fix_agent)
+        self.assertIn("ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}", fix_agent)
+        self.assertIn('--model "$ANTIGRAVITY_MODEL"', fix_agent)
 
     def test_claude_code_review_model_and_tools_are_pinned(self):
         for job in ("review-pass", "review"):
