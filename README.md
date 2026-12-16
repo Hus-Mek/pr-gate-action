@@ -140,7 +140,9 @@ T1/T2 still post inline findings and one summary comment; T3 still runs two pass
 what they agree on. The Antigravity review and fix agent run with a temporary home and repository
 agent instructions (`CLAUDE.md`, `AGENTS.md`, `.claude`, `.mcp.json`) removed before they run.
 The review gets read-only permissions (no write, command or network tools); the fix agent gets
-workspace writes and the repo test/git commands. Only the review and fix agent steps receive
+workspace writes, read-only file discovery (`ls`, `find`, `rg`, `grep`, `cat`), git, the repo's
+test/lint commands, and explicit command rules that deny reading the credential file or
+environment (the token is unset before the CLI runs). Only the review and fix agent steps receive
 `ANTIGRAVITY_OAUTH_TOKEN` (never a GitHub token). A missing token skips the review with a notice;
 a crash or an empty or unreadable answer fails the job. With blocking findings on the head
 commit, the `fix` job runs the same fix prompt through the selected provider; `push-fix` pushes

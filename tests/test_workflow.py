@@ -185,6 +185,46 @@ class FixJobTest(unittest.TestCase):
         upload = self.fix.index("if: steps.verify.outputs.refused == 'true'")
         self.assertIn("steps.claude.outputs.execution_file", self.fix[upload:])
 
+    def test_antigravity_fix_agent_has_read_only_discovery_and_test_commands(self):
+        for rule in ("command(ls)", "command(find)", "command(rg)", "command(grep)", "command(cat)"):
+            self.assertIn(rule, self.fix)
+        for rule in (
+            "command(uv sync --frozen)",
+            "command(uv run pytest)",
+            "command(uv run python -m pytest)",
+            "command(uv run python -X utf8 -m pytest)",
+            "command(python -m pytest)",
+            "command(python3 -m unittest)",
+            "command(npm test)",
+        ):
+            self.assertIn(rule, self.fix)
+        # Do not keep the blanket uv rule, which would let the agent run arbitrary python code.
+        self.assertNotIn('"command(uv)"', self.fix)
+
+    def test_antigravity_fix_agent_protects_the_token_without_skipping_permissions(self):
+        self.assertIn("printf '%s' \"$ANTIGRAVITY_OAUTH_TOKEN\"", self.fix)
+        self.assertLess(
+            self.fix.index("printf '%s' \"$ANTIGRAVITY_OAUTH_TOKEN\""),
+            self.fix.index("unset ANTIGRAVITY_OAUTH_TOKEN"),
+        )
+        for rule in (
+            '"read_file(" + $token + ")"',
+            '"write_file(" + $token + ")"',
+            '"read_file(" + $gemini + ")"',
+            '"command(regex:.*antigravity-oauth-token.*)"',
+            '"command(regex:.*[.]gemini.*)"',
+            '"command(regex:.*ANTIGRAVITY_OAUTH_TOKEN.*)"',
+            '"command(regex:.*(printenv|/proc/).*)"',
+            '"command(regex:.*(-exec|-execdir|-ok|-okdir|--pre).*)"',
+        ):
+            self.assertIn(rule, self.fix)
+        self.assertNotIn("--dangerously-skip-permissions", self.fix)
+
+    def test_a_refused_fix_surfaces_an_agent_permission_denial(self):
+        self.assertIn("jetski:|no output produced|auto-denied|required the .* permission", self.fix)
+        self.assertIn("expected exactly one new commit, found $new$(agent_detail)", self.fix)
+        self.assertIn("PROVIDER: ${{ inputs.review_provider }}", self.fix)
+
 
 class BunInstallTest(unittest.TestCase):
     # The agent action installs Bun from one GitHub release URL with no retry; a 504 there failed

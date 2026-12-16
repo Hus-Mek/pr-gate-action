@@ -1190,19 +1190,73 @@ jobs:
             7. Make exactly one commit with `git add` and `git commit`. Its subject starts with
                `fix(review): ` and summarises the fixes. Add no co-author trailers and do not
                mention AI tools anywhere in the message.
-            8. Do not push.
+            8. Do not push, and run commands from the repository root without `cd`.
         run: |
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
           if [ "$REVIEW_PROVIDER" = "google" ]; then
             mkdir -p "$HOME/.gemini/antigravity-cli"
             printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
             chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+            # The CLI reads the cached credential file; do not hand the secret to the commands it runs.
+            unset ANTIGRAVITY_OAUTH_TOKEN
             curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 https://antigravity.google/cli/install.sh | bash >> "$RUNNER_TEMP/provider-fix.log" 2>&1
-            SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
-              '{permissions:{allow:["read_file(*)","write_file(*)","command(git)","command(uv)","command(pytest)","command(python -m pytest)","command(python -m unittest)","command(python3 -m pytest)","command(python3 -m unittest)","command(npm test)"],deny:["read_file(" + $token + ")","read_url(*)","execute_url(*)","mcp(*)"]}}')
+            SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" --arg gemini "$HOME/.gemini" \
+              '{
+                permissions: {
+                  allow: [
+                    "read_file(*)",
+                    "write_file(*)",
+                    "command(git)",
+                    "command(ls)",
+                    "command(find)",
+                    "command(rg)",
+                    "command(grep)",
+                    "command(cat)",
+                    "command(head)",
+                    "command(tail)",
+                    "command(wc)",
+                    "command(pwd)",
+                    "command(file)",
+                    "command(pytest)",
+                    "command(python -m pytest)",
+                    "command(python -m unittest)",
+                    "command(python3 -m pytest)",
+                    "command(python3 -m unittest)",
+                    "command(uv sync --frozen)",
+                    "command(uv run pytest)",
+                    "command(uv run python -m pytest)",
+                    "command(uv run python -m unittest)",
+                    "command(uv run python -X utf8 -m pytest)",
+                    "command(uv run python -X utf8 -m unittest)",
+                    "command(ruff)",
+                    "command(uv run ruff)",
+                    "command(npm test)"
+                  ],
+                  deny: [
+                    "read_file(" + $token + ")",
+                    "write_file(" + $token + ")",
+                    "read_file(" + $gemini + ")",
+                    "write_file(" + $gemini + ")",
+                    "read_url(*)",
+                    "execute_url(*)",
+                    "mcp(*)",
+                    "command(regex:.*antigravity-oauth-token.*)",
+                    "command(regex:.*[.]gemini.*)",
+                    "command(regex:.*ANTIGRAVITY_OAUTH_TOKEN.*)",
+                    "command(regex:.*(printenv|/proc/).*)",
+                    "command(regex:.*([$]HOME|[$][{]HOME[}]|[$]RUNNER_TEMP|work/_|[.][.]/_).*)",
+                    "command(regex:.*(-exec|-execdir|-ok|-okdir|--pre).*)"
+                  ]
+                }
+              }')
+            rc=0
             "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
               --settings "$SETTINGS" \
-              >> "$RUNNER_TEMP/provider-fix.log" 2>&1
+              >> "$RUNNER_TEMP/provider-fix.log" 2>&1 || rc=$?
+            # Surface a headless permission denial in the job log; otherwise it is only in the artifact.
+            grep -E 'jetski:|no output produced|auto-denied|required the .* permission' \
+              "$RUNNER_TEMP/provider-fix.log" | tail -3 || true
+            exit "$rc"
           else
             claude -p "$PROMPT" --model google/gemini-4-neon --max-turns 60 \
               --allowedTools "Read,Edit,Write,Grep,Glob,Bash(git add:*),Bash(git commit:*),Bash(git diff:*),Bash(git status:*),Bash(uv run pytest:*),Bash(uv run python -m pytest:*),Bash(python -m pytest:*),Bash(python -m unittest:*),Bash(python3 -m pytest:*),Bash(python3 -m unittest:*),Bash(npm test:*)" \
@@ -1214,6 +1268,7 @@ jobs:
         env:
           START: ${{ steps.rounds.outputs.start }}
           AGENT_OUTCOME: ${{ inputs.review_provider != 'claude' && steps.provider.outcome || steps.claude.outcome }}
+          PROVIDER: ${{ inputs.review_provider }}
         run: |
           gate="$RUNNER_TEMP/gate"
           refuse() {
@@ -1222,9 +1277,17 @@ jobs:
             echo "refused=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
-          [ "$AGENT_OUTCOME" = success ] || refuse "the fix agent concluded $AGENT_OUTCOME"
+          agent_detail() {
+            log="$RUNNER_TEMP/provider-fix.log"
+            [ "$PROVIDER" != claude ] && [ -f "$log" ] || return 0
+            note=$(grep -E 'jetski:|no output produced|auto-denied|required the .* permission' "$log" \
+              | tail -1 | cut -c1-400 || true)
+            [ -n "$note" ] && printf ' (%s)' "$note"
+            return 0
+          }
+          [ "$AGENT_OUTCOME" = success ] || refuse "the fix agent concluded $AGENT_OUTCOME$(agent_detail)"
           new=$(git rev-list --count "$START..HEAD")
-          [ "$new" = 1 ] || refuse "expected exactly one new commit, found $new"
+          [ "$new" = 1 ] || refuse "expected exactly one new commit, found $new$(agent_detail)"
           # review_loop counts rounds by this prefix, so its own count is the prefix check.
           prefixed=$(git log -1 --format=%s | python3 "$gate/review_loop" rounds | sed -n 's/^rounds=//p')
           [ "$prefixed" = 1 ] || refuse "the commit subject does not start with 'fix(review): '"
