@@ -17,6 +17,11 @@ on:
         type: string
         required: false
         default: google
+      antigravity_model:
+        description: Antigravity CLI model passed to agy --model when review_provider=google (e.g. "claude-opus-5-5-high").
+        type: string
+        required: false
+        default: gemini-4-neon-high
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Enables the AI review and the review-fix loop. Without it those steps are skipped.
@@ -345,6 +350,7 @@ jobs:
         if: inputs.review_provider != 'claude'
         env:
           REVIEW_PROVIDER: ${{ inputs.review_provider }}
+          ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
           ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
@@ -407,7 +413,7 @@ jobs:
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
             SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
               '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model gemini-4-neon-high \
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
               --json-schema "$SCHEMA" \
               --settings "$SETTINGS" \
               > "$RUNNER_TEMP/agy-answer.json"
@@ -633,6 +639,7 @@ jobs:
         if: inputs.review_provider != 'claude' && env.TIER != '3'
         env:
           REVIEW_PROVIDER: ${{ inputs.review_provider }}
+          ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
           ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
@@ -701,7 +708,7 @@ jobs:
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
             SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
               '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model gemini-4-neon-high \
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
               --json-schema "$SCHEMA" \
               --settings "$SETTINGS" \
               > "$RUNNER_TEMP/agy-answer.json"
@@ -1156,6 +1163,7 @@ jobs:
         continue-on-error: true
         env:
           REVIEW_PROVIDER: ${{ inputs.review_provider }}
+          ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
           ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
@@ -1250,7 +1258,7 @@ jobs:
                 }
               }')
             rc=0
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model gemini-4-neon-high \
+            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model "$ANTIGRAVITY_MODEL" \
               --settings "$SETTINGS" \
               >> "$RUNNER_TEMP/provider-fix.log" 2>&1 || rc=$?
             # Surface a headless permission denial in the job log; otherwise it is only in the artifact.
