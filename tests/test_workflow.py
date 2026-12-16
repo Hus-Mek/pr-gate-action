@@ -185,21 +185,11 @@ class FixJobTest(unittest.TestCase):
         upload = self.fix.index("if: steps.verify.outputs.refused == 'true'")
         self.assertIn("steps.claude.outputs.execution_file", self.fix[upload:])
 
-    def test_antigravity_fix_agent_has_read_only_discovery_and_test_commands(self):
-        for rule in ("command(ls)", "command(find)", "command(rg)", "command(grep)", "command(cat)"):
-            self.assertIn(rule, self.fix)
-        for rule in (
-            "command(uv sync --frozen)",
-            "command(uv run pytest)",
-            "command(uv run python -m pytest)",
-            "command(uv run python -X utf8 -m pytest)",
-            "command(python -m pytest)",
-            "command(python3 -m unittest)",
-            "command(npm test)",
-        ):
-            self.assertIn(rule, self.fix)
-        # Do not keep the blanket uv rule, which would let the agent run arbitrary python code.
-        self.assertNotIn('"command(uv)"', self.fix)
+    def test_antigravity_fix_agent_may_run_any_command(self):
+        # The fix agent runs unattended with no one to approve a command prompt; a narrow list
+        # auto-denies any command it did not foresee and the fix is refused. The deny rules keep
+        # the OAuth token and its directory unreachable.
+        self.assertIn('"command(*)"', self.fix)
 
     def test_antigravity_fix_agent_protects_the_token_without_skipping_permissions(self):
         self.assertIn("printf '%s' \"$ANTIGRAVITY_OAUTH_TOKEN\"", self.fix)
