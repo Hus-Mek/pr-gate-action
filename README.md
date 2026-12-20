@@ -124,7 +124,9 @@ Pull requests from forks do not receive secrets, so they get `attribution` and `
 `review_provider` defaults to `google`, which runs the same review prompts through Antigravity CLI
 (`agy`) on model `gemini-4-neon-high` by default (`antigravity_model` is passed to `agy --model`,
 for example `antigravity_model: claude-opus-5-5-high`) with the Google AI Pro subscription
-credential in `ANTIGRAVITY_OAUTH_TOKEN`. Set `review_provider: openrouter` to run on Claude Code CLI
+credential in `ANTIGRAVITY_OAUTH_TOKEN`. When that model fails, for example on a spent quota, the review
+tries `antigravity_fallback_model` (default `claude-opus-5-5-high`, empty turns it off), then Claude
+Code with `CLAUDE_CODE_OAUTH_TOKEN`. Set `review_provider: openrouter` to run on Claude Code CLI
 (`@anthropic-ai/claude-code@2.1.347`) with `google/gemini-4-neon` and `OPENROUTER_API_KEY`,
 or `review_provider: claude` to use Claude Code with `CLAUDE_CODE_OAUTH_TOKEN`. A calling repo
 changes only its `with:` and `secrets:` blocks:

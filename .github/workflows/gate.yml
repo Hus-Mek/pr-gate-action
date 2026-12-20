@@ -22,6 +22,13 @@ on:
         type: string
         required: false
         default: gemini-4-neon-high
+      antigravity_fallback_model:
+        description: >-
+          Antigravity CLI model tried when antigravity_model fails, for example on a spent quota. Empty turns it off.
+          If both fail, the review falls back to Claude Code when CLAUDE_CODE_OAUTH_TOKEN is set.
+        type: string
+        required: false
+        default: claude-opus-5-5-high
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Enables the AI review and the review-fix loop. Without it those steps are skipped.
@@ -250,7 +257,7 @@ jobs:
         if: inputs.review_provider != 'claude' || steps.token.outputs.present == 'true'
         run: rm -f findings.json
       - name: Install Claude Code
-        if: inputs.review_provider == 'openrouter'
+        if: inputs.review_provider != 'claude'
         run: |
           dir="$RUNNER_TEMP/claude-npm"
           rm -rf "$dir"
@@ -351,7 +358,10 @@ jobs:
         env:
           REVIEW_PROVIDER: ${{ inputs.review_provider }}
           ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
+          ANTIGRAVITY_FALLBACK_MODEL: ${{ inputs.antigravity_fallback_model }}
           ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
+          CLAUDE_FALLBACK_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_FALLBACK_MODEL: claude-opus-5-5
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ""
@@ -413,16 +423,35 @@ jobs:
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
             SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
               '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
-              --json-schema "$SCHEMA" \
-              --settings "$SETTINGS" \
-              > "$RUNNER_TEMP/agy-answer.json"
-            if ! jq -ce '(.structured_output.findings? // ((.response // "") | fromjson? | (if type == "array" then . else .findings? end)) // empty)' \
-              "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"; then
-              jq -c '{status,error,response_type:(.response|type),response_head:(.response//""|tostring|.[0:500])}' "$RUNNER_TEMP/agy-answer.json" >&2
-              exit 1
+            # Each model has its own quota: on a failure or an unusable answer, try the next reviewer.
+            answered=false
+            for ANTIGRAVITY_MODEL in "$ANTIGRAVITY_MODEL" ${ANTIGRAVITY_FALLBACK_MODEL:+"$ANTIGRAVITY_FALLBACK_MODEL"}; do
+              if env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
+                --json-schema "$SCHEMA" \
+                --settings "$SETTINGS" \
+                > "$RUNNER_TEMP/agy-answer.json" &&
+                jq -ce '(.structured_output.findings? // ((.response // "") | fromjson? | (if type == "array" then . else .findings? end)) // empty)' \
+                "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"; then
+                answered=true
+                break
+              fi
+              jq -c '{status,error,response_type:(.response|type),response_head:(.response//""|tostring|.[0:500])}' "$RUNNER_TEMP/agy-answer.json" >&2 || true
+              echo "::warning::The Antigravity review on $ANTIGRAVITY_MODEL failed; trying the next reviewer"
+            done
+            if [ "$answered" = false ]; then
+              if [ -z "$CLAUDE_FALLBACK_TOKEN" ]; then
+                echo "::error::Every Antigravity model failed and CLAUDE_CODE_OAUTH_TOKEN is not set"
+                exit 1
+              fi
+              echo "::notice::Reviewing with Claude Code ($CLAUDE_FALLBACK_MODEL)"
+              env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL \
+                CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_FALLBACK_TOKEN" \
+                claude -p "$PROMPT" --output-format text --model "$CLAUDE_FALLBACK_MODEL" --max-turns 60 \
+                --allowedTools "Read,Grep,Glob" \
+                > "$RUNNER_TEMP/claude-answer.txt"
             fi
           else
+            unset CLAUDE_FALLBACK_TOKEN
             if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
               echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
               echo "ran=false" >> "$GITHUB_OUTPUT"
@@ -611,7 +640,7 @@ jobs:
             --max-turns 60
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
       - name: Install Claude Code
-        if: inputs.review_provider == 'openrouter' && env.TIER != '3'
+        if: inputs.review_provider != 'claude' && env.TIER != '3'
         run: |
           dir="$RUNNER_TEMP/claude-npm"
           rm -rf "$dir"
@@ -640,7 +669,10 @@ jobs:
         env:
           REVIEW_PROVIDER: ${{ inputs.review_provider }}
           ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
+          ANTIGRAVITY_FALLBACK_MODEL: ${{ inputs.antigravity_fallback_model }}
           ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
+          CLAUDE_FALLBACK_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_FALLBACK_MODEL: ${{ env.TIER == '2' && 'claude-opus-5-5' || 'claude-sonnet-5-5' }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ""
@@ -708,16 +740,35 @@ jobs:
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
             SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
               '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
-              --json-schema "$SCHEMA" \
-              --settings "$SETTINGS" \
-              > "$RUNNER_TEMP/agy-answer.json"
-            if ! jq -ce '(.structured_output.findings? // ((.response // "") | fromjson? | (if type == "array" then . else .findings? end)) // empty)' \
-              "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"; then
-              jq -c '{status,error,response_type:(.response|type),response_head:(.response//""|tostring|.[0:500])}' "$RUNNER_TEMP/agy-answer.json" >&2
-              exit 1
+            # Each model has its own quota: on a failure or an unusable answer, try the next reviewer.
+            answered=false
+            for ANTIGRAVITY_MODEL in "$ANTIGRAVITY_MODEL" ${ANTIGRAVITY_FALLBACK_MODEL:+"$ANTIGRAVITY_FALLBACK_MODEL"}; do
+              if env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
+                --json-schema "$SCHEMA" \
+                --settings "$SETTINGS" \
+                > "$RUNNER_TEMP/agy-answer.json" &&
+                jq -ce '(.structured_output.findings? // ((.response // "") | fromjson? | (if type == "array" then . else .findings? end)) // empty)' \
+                "$RUNNER_TEMP/agy-answer.json" > "$RUNNER_TEMP/claude-answer.txt"; then
+                answered=true
+                break
+              fi
+              jq -c '{status,error,response_type:(.response|type),response_head:(.response//""|tostring|.[0:500])}' "$RUNNER_TEMP/agy-answer.json" >&2 || true
+              echo "::warning::The Antigravity review on $ANTIGRAVITY_MODEL failed; trying the next reviewer"
+            done
+            if [ "$answered" = false ]; then
+              if [ -z "$CLAUDE_FALLBACK_TOKEN" ]; then
+                echo "::error::Every Antigravity model failed and CLAUDE_CODE_OAUTH_TOKEN is not set"
+                exit 1
+              fi
+              echo "::notice::Reviewing with Claude Code ($CLAUDE_FALLBACK_MODEL)"
+              env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL \
+                CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_FALLBACK_TOKEN" \
+                claude -p "$PROMPT" --output-format text --model "$CLAUDE_FALLBACK_MODEL" --max-turns 60 \
+                --allowedTools "Read,Grep,Glob" \
+                > "$RUNNER_TEMP/claude-answer.txt"
             fi
           else
+            unset CLAUDE_FALLBACK_TOKEN
             if [ -z "$ANTHROPIC_AUTH_TOKEN" ]; then
               echo "::notice::OPENROUTER_API_KEY is not set; skipping AI review"
               echo "ran=false" >> "$GITHUB_OUTPUT"
@@ -1164,6 +1215,7 @@ jobs:
         env:
           REVIEW_PROVIDER: ${{ inputs.review_provider }}
           ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
+          ANTIGRAVITY_FALLBACK_MODEL: ${{ inputs.antigravity_fallback_model }}
           ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
@@ -1233,10 +1285,17 @@ jobs:
                   ]
                 }
               }')
-            rc=0
-            "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model "$ANTIGRAVITY_MODEL" \
-              --settings "$SETTINGS" \
-              >> "$RUNNER_TEMP/provider-fix.log" 2>&1 || rc=$?
+            for ANTIGRAVITY_MODEL in "$ANTIGRAVITY_MODEL" ${ANTIGRAVITY_FALLBACK_MODEL:+"$ANTIGRAVITY_FALLBACK_MODEL"}; do
+              rc=0
+              "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model "$ANTIGRAVITY_MODEL" \
+                --settings "$SETTINGS" \
+                >> "$RUNNER_TEMP/provider-fix.log" 2>&1 || rc=$?
+              # The agent writes to the tree: retry only a spent quota that left the tree untouched.
+              if [ "$rc" -eq 0 ] || ! grep -q RESOURCE_EXHAUSTED "$RUNNER_TEMP/provider-fix.log" || [ -n "$(git status --porcelain)" ]; then
+                break
+              fi
+              echo "::warning::The Antigravity quota for $ANTIGRAVITY_MODEL is spent; trying the next model"
+            done
             # Surface a headless permission denial in the job log; otherwise it is only in the artifact.
             grep -E 'jetski:|no output produced|auto-denied|required the .* permission' \
               "$RUNNER_TEMP/provider-fix.log" | tail -3 || true
