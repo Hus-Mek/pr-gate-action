@@ -552,6 +552,34 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("steps.token.outputs.present == 'true'", count)
         self.assertIn("steps.claudecode.outputs.ran == 'true'", count)
         self.assertIn("needs.review-pass.outputs.ran == 'true'", count)
+        self.assertIn("steps.reuse.outcome == 'success'", count)
+
+    def test_only_unresolved_blocking_threads_on_the_head_count(self):
+        # Resolving a thread dismisses its finding: the gate and the fix agent both skip it.
+        for job, name in (("review", "Count blocking findings on the head commit"), ("fix", "Write the blocking findings")):
+            step = self.step(job, name)
+            self.assertIn("reviewThreads(first: 100, after: $endCursor)", step, job)
+            self.assertIn("select(.isResolved | not)", step, job)
+            self.assertIn('.originalCommit.oid == env.HEAD_SHA and .author.login == "github-actions"', step, job)
+            self.assertNotIn("pulls/$PR/comments", step, job)
+
+    def test_a_rerun_recounts_without_a_new_review(self):
+        reuse = self.step("review", "Find this head's posted review (a re-run only recounts)")
+        self.assertIn("if: github.run_attempt > 1", reuse)
+        self.assertIn("continue-on-error: true", reuse)
+        self.assertIn("uses: actions/download-artifact@v4", reuse)
+        self.assertIn("name: review-posted", reuse)
+        marker = self.step("review", "Record that this head's review is posted")
+        self.assertIn("steps.reuse.outcome != 'success'", marker)
+        self.assertIn("uses: actions/upload-artifact@v4", marker)
+        self.assertIn("name: review-posted", marker)
+        names = [s.splitlines()[0] for s in steps(self.jobs["review"])]
+        self.assertLess(names.index(reuse.splitlines()[0]), names.index("name: Check for the Claude review token"))
+        self.assertLess(names.index(marker.splitlines()[0]), names.index("name: Count blocking findings on the head commit"))
+        for name in ("Check for the Claude review token", "Install Claude Code", "Prepare the PR diff for the review CLI",
+                     "Remove repository agent config and instructions", "Review with the AI provider",
+                     "Post the findings both passes agree on"):
+            self.assertIn("steps.reuse.outcome != 'success'", self.step("review", name), name)
 
 
 if __name__ == "__main__":

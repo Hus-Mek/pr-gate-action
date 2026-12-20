@@ -11,7 +11,7 @@ loop pushes a verified fix for blocking findings. Python 3.11+ standard library 
 | `attribution` | Fails when a pushed commit message carries an AI-tool attribution trailer. Runs on direct pushes to `main`/`master`; skipped (reports SKIPPED) on pull requests and on pushes that merge a PR. |
 | `classify` | Classifies the merge commit against the base branch, labels the PR `risk:T0` to `risk:T3`, and posts or updates one summary comment. Then checks the PR's commits and body for AI-tool attribution. Fails on an empty diff (the branch is already merged), over the size cap, and when it finds attribution. |
 | `review-pass` | T3 only: two independent review passes that write findings to a file instead of posting them. |
-| `review` | T1 and T2: one review pass that posts inline findings. T3: posts only the findings both passes agree on. Fails while blocking findings remain on the head commit. |
+| `review` | T1 and T2: one review pass that posts inline findings. T3: posts only the findings both passes agree on. Fails while unresolved blocking findings remain on the head commit. To dismiss a wrong or stale finding, reply with why and resolve its thread, then re-run the failed `review` job: a re-run of the same commit reuses the posted review and only recounts. |
 | `fix` | Same-repository PRs with blocking findings: an agent makes one `fix(review): ` commit with a regression test, and the gate verifies it. |
 | `push-fix` | Pushes the verified fix commit to the PR branch, so the gate runs again. |
 
