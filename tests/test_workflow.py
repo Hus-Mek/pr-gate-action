@@ -121,24 +121,12 @@ class RunnerCostTest(unittest.TestCase):
     def setUp(self):
         self.jobs = jobs(WORKFLOW.read_text(encoding="utf-8"))
 
-    def test_short_jobs_run_on_slim_and_the_long_agent_job_does_not(self):
-        for name in ("attribution", "classify", "push-fix"):
+    def test_every_job_runs_on_slim_within_its_cap(self):
+        # The review and fix agents mostly wait on a model API, so they too run at a third the price.
+        for name in ("attribution", "classify", "review-pass", "review", "fix", "push-fix"):
             self.assertIn("    runs-on: ubuntu-slim\n", self.jobs[name], name)
-        self.assertIn("    runs-on: ubuntu-latest\n", self.jobs["fix"])
-
-    def test_non_claude_reviews_get_the_larger_runner_and_timeout(self):
-        for name in ("review-pass", "review"):
-            body = self.jobs[name]
-            self.assertIn(
-                "runs-on: ${{ inputs.review_provider != 'claude' && 'ubuntu-latest' || 'ubuntu-slim' }}",
-                body,
-                name,
-            )
-            self.assertIn(
-                "timeout-minutes: ${{ inputs.review_provider != 'claude' && 30 || 15 }}",
-                body,
-                name,
-            )
+        for name in ("review-pass", "review", "fix"):
+            self.assertIn("    timeout-minutes: 15\n", self.jobs[name], name)
 
     def test_slim_jobs_time_out_within_the_slim_job_cap(self):
         # ubuntu-slim stops any job at 15 minutes; a larger timeout-minutes would only mislead.
