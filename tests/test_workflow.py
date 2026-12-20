@@ -352,6 +352,8 @@ class OpenRouterReviewTest(unittest.TestCase):
             # The Claude Code fallback gets the token under its own name; Antigravity never sees it.
             self.assertIn("CLAUDE_FALLBACK_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}", step, job)
             self.assertIn('env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy"', step, job)
+            # A model that hangs instead of failing must not use up the job: each attempt has a limit.
+            self.assertIn('if timeout 300 env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy"', step, job)
             self.assertNotIn("GH_TOKEN", step, job)
             self.assertNotIn("github.token", step, job)
             self.assertIn("claude -p", step)

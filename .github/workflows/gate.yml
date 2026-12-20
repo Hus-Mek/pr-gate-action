@@ -423,10 +423,10 @@ jobs:
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
             SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
               '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
-            # Each model has its own quota: on a failure or an unusable answer, try the next reviewer.
+            # Each model has its own quota: on a failure, a hang past 5 minutes, or an unusable answer, try the next reviewer.
             answered=false
             for ANTIGRAVITY_MODEL in "$ANTIGRAVITY_MODEL" ${ANTIGRAVITY_FALLBACK_MODEL:+"$ANTIGRAVITY_FALLBACK_MODEL"}; do
-              if env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
+              if timeout 300 env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
                 --json-schema "$SCHEMA" \
                 --settings "$SETTINGS" \
                 > "$RUNNER_TEMP/agy-answer.json" &&
@@ -740,10 +740,10 @@ jobs:
             SCHEMA='{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["path","line","severity","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"type":"string","enum":["blocking","non-blocking"]},"body":{"type":"string"}}}}}}'
             SETTINGS=$(jq -cn --arg token "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
               '{permissions:{allow:["read_file(*)"],deny:["read_file(" + $token + ")","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}')
-            # Each model has its own quota: on a failure or an unusable answer, try the next reviewer.
+            # Each model has its own quota: on a failure, a hang past 5 minutes, or an unusable answer, try the next reviewer.
             answered=false
             for ANTIGRAVITY_MODEL in "$ANTIGRAVITY_MODEL" ${ANTIGRAVITY_FALLBACK_MODEL:+"$ANTIGRAVITY_FALLBACK_MODEL"}; do
-              if env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
+              if timeout 300 env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy" -p "$PROMPT" --output-format json --model "$ANTIGRAVITY_MODEL" \
                 --json-schema "$SCHEMA" \
                 --settings "$SETTINGS" \
                 > "$RUNNER_TEMP/agy-answer.json" &&
