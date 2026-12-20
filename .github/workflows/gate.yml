@@ -21,7 +21,7 @@ on:
         description: Antigravity CLI model passed to agy --model when review_provider=google (e.g. "claude-opus-5-5-high").
         type: string
         required: false
-        default: gemini-4-neon-high
+        default: claude-opus-5-5-high
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Enables the AI review and the review-fix loop. Without it those steps are skipped.

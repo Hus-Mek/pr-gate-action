@@ -296,7 +296,7 @@ class OpenRouterReviewTest(unittest.TestCase):
         block = match.group(1)
         self.assertIn("        type: string\n", block)
         self.assertIn("        required: false\n", block)
-        self.assertIn("        default: gemini-4-neon-high\n", block)
+        self.assertIn("        default: claude-opus-5-5-high\n", block)
         self.assertIn("agy --model", block)
         self.assertIn("claude-opus-5-5-high", block)
         for job in ("review-pass", "review"):
