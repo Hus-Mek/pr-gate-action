@@ -549,9 +549,17 @@ jobs:
     env:
       TIER: ${{ needs.classify.outputs.tier }}
     steps:
+      - name: Find this head's posted review (a re-run only recounts)
+        id: reuse
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: review-posted
+          path: ${{ runner.temp }}/review-posted
       - name: Check for the Claude review token
         id: token
-        if: inputs.review_provider == 'claude'
+        if: inputs.review_provider == 'claude' && steps.reuse.outcome != 'success'
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
@@ -640,7 +648,7 @@ jobs:
             --max-turns 60
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
       - name: Install Claude Code
-        if: inputs.review_provider != 'claude' && env.TIER != '3'
+        if: inputs.review_provider != 'claude' && env.TIER != '3' && steps.reuse.outcome != 'success'
         run: |
           dir="$RUNNER_TEMP/claude-npm"
           rm -rf "$dir"
@@ -649,7 +657,7 @@ jobs:
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347
           claude --version
       - name: Prepare the PR diff for the review CLI
-        if: inputs.review_provider != 'claude' && env.TIER != '3'
+        if: inputs.review_provider != 'claude' && env.TIER != '3' && steps.reuse.outcome != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -658,14 +666,14 @@ jobs:
           mkdir .pr-gate-input
           gh pr diff "$PR" > .pr-gate-input/diff.patch
       - name: Remove repository agent config and instructions
-        if: inputs.review_provider != 'claude' && env.TIER != '3'
+        if: inputs.review_provider != 'claude' && env.TIER != '3' && steps.reuse.outcome != 'success'
         run: |
           find . -path ./.git -prune -o \
             \( -name opencode.json -o -name opencode.jsonc -o -name AGENTS.md -o -name CLAUDE.md -o -name .opencode -o -name .claude -o -name .mcp.json \) \
             -prune -exec rm -rf -- {} +
       - name: Review with the AI provider
         id: claudecode
-        if: inputs.review_provider != 'claude' && env.TIER != '3'
+        if: inputs.review_provider != 'claude' && env.TIER != '3' && steps.reuse.outcome != 'success'
         env:
           REVIEW_PROVIDER: ${{ inputs.review_provider }}
           ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
@@ -854,7 +862,7 @@ jobs:
           git checkout -q HEAD -- "$src" 2>/dev/null || true
       - name: Post the findings both passes agree on
         if: >-
-          env.TIER == '3' && ((inputs.review_provider == 'claude' && steps.token.outputs.present == 'true') ||
+          env.TIER == '3' && steps.reuse.outcome != 'success' && ((inputs.review_provider == 'claude' && steps.token.outputs.present == 'true') ||
           (inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))
         env:
           GH_TOKEN: ${{ github.token }}
@@ -955,20 +963,36 @@ jobs:
             exit 1
           fi
       # Sets the job output before the failing step, so the fix job can read it from a red review.
+      - name: Record that this head's review is posted
+        if: >-
+          steps.reuse.outcome != 'success' && (steps.token.outputs.present == 'true' || steps.claudecode.outputs.ran == 'true' ||
+          (env.TIER == '3' && inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-posted
+          path: ${{ github.event_path }}
+          retention-days: 7
       - name: Count blocking findings on the head commit
         id: blocking
         if: >-
           steps.token.outputs.present == 'true' || steps.claudecode.outputs.ran == 'true' ||
-          (env.TIER == '3' && inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true')
+          (env.TIER == '3' && inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true') ||
+          steps.reuse.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # original_commit_id stays on the commit a comment was made on; commit_id moves forward.
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate --jq '.[]
-            | select(.original_commit_id == env.HEAD_SHA and .user.login == "github-actions[bot]" and (.body | startswith("issue (blocking):")))
-            | .id' > "$RUNNER_TEMP/blocking-ids.txt"
+          # Resolving a thread dismisses its finding. originalCommit stays on the commit it was made on.
+          # shellcheck disable=SC2016 # $owner, $repo, $pr and $endCursor are GraphQL variables.
+          gh api graphql --paginate -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -F pr="$PR" -f query='
+            query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
+                reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor }
+                  nodes { isResolved comments(first: 1) { nodes { databaseId path line body author { login } originalCommit { oid } } } } } } } }' \
+            --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0]
+              | select(.originalCommit.oid == env.HEAD_SHA and .author.login == "github-actions" and (.body | startswith("issue (blocking):")))
+              | .databaseId' > "$RUNNER_TEMP/blocking-ids.txt"
           count=$(wc -l < "$RUNNER_TEMP/blocking-ids.txt" | tr -d ' ')
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "$count blocking findings on $HEAD_SHA"
@@ -1104,9 +1128,16 @@ jobs:
         id: findings
         if: steps.rounds.outputs.go == 'true'
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate --jq '.[]
-            | select(.original_commit_id == env.HEAD_SHA and .user.login == "github-actions[bot]" and (.body | startswith("issue (blocking):")))
-            | {path, line, body}' > "$RUNNER_TEMP/findings.jsonl"
+          # Same query as the review's count: a resolved thread is dismissed, so it is not fixed.
+          # shellcheck disable=SC2016 # $owner, $repo, $pr and $endCursor are GraphQL variables.
+          gh api graphql --paginate -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -F pr="$PR" -f query='
+            query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
+                reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor }
+                  nodes { isResolved comments(first: 1) { nodes { databaseId path line body author { login } originalCommit { oid } } } } } } } }' \
+            --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0]
+              | select(.originalCommit.oid == env.HEAD_SHA and .author.login == "github-actions" and (.body | startswith("issue (blocking):")))
+              | {path, line, body}' > "$RUNNER_TEMP/findings.jsonl"
           jq -s . "$RUNNER_TEMP/findings.jsonl" > "$RUNNER_TEMP/findings.json"
           count=$(jq length "$RUNNER_TEMP/findings.json")
           if [ "$count" -eq 0 ]; then
