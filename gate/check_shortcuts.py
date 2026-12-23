@@ -1,7 +1,10 @@
 """Find added comments that excuse a temporary fix or silence a check without saying why."""
 
+import argparse
 import re
-from pathlib import PurePosixPath
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 STRINGS = r"""^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^"'`])*?"""
@@ -68,3 +71,34 @@ def broken_rules(comment: str) -> list[str]:
 
 def find_shortcuts(lines: list[tuple[str, int, str]]) -> list[Shortcut]:
     return [Shortcut(path, n, rule) for path, n, text in lines for rule in broken_rules(comment_in(path, text))]
+
+
+def render_markdown(found: list[Shortcut]) -> str:
+    places = "".join(f"- `{s.path}:{s.line}`: {MESSAGES[s.rule]}\n" for s in found)
+    return f"\n**Shortcuts added: {len(found)}**\n\n{places}" if found else ""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--range", required=True, help="diff range, for example origin/main...HEAD")
+    parser.add_argument("--markdown", type=Path, help="append the findings to this PR comment body")
+    args = parser.parse_args()
+    command = ["git", "-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff",
+               "--src-prefix=a/", "--dst-prefix=b/", args.range]
+    try:
+        diff = subprocess.run(command, capture_output=True, check=True).stdout.decode("utf-8", "replace")
+    except subprocess.CalledProcessError as err:
+        print(f"check_shortcuts: cannot diff {args.range}: {err.stderr.decode()}", file=sys.stderr)
+        return 2
+    found = find_shortcuts(added_lines(diff))
+    if args.markdown:
+        with args.markdown.open("a", encoding="utf-8") as body:
+            body.write(render_markdown(found))
+    for s in found:
+        print(f"{s.path}:{s.line}: {MESSAGES[s.rule]}", file=sys.stderr)
+    print(len(found))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
