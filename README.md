@@ -36,6 +36,11 @@ minified assets, snapshots, source maps and files marked `linguist-generated` in
 `.gitattributes` do not. Above the hard cap (400 by default) `classify` fails, unless the PR has
 the `size-exception` label. The label is read live, so add it and re-run the job.
 
+**Shortcuts.** `classify` reads the comments a PR adds and lists two kinds in the summary comment:
+a temporary fix ("for now", "workaround", `TODO`) without an issue link, and a silenced check
+(`noqa`, `type: ignore`, `eslint-disable`, `@ts-ignore`) without a reason. Comments that explain a
+constraint are left alone. Set `shortcut_check: fail` to fail `classify` too; the default is `warn`.
+
 **Agreement filter.** For T3, a finding is posted only when both passes report it on the same
 file within three lines. A finding is blocking if either pass marked it blocking. Findings that
 fall outside the diff are listed in the summary comment instead.
@@ -171,6 +176,7 @@ actionlint .github/workflows/gate.yml .github/workflows/test.yml examples/caller
 | `gate/classify.py` | Risk classifier: `git diff --numstat` in, tier, reasons and size out. |
 | `gate/risk-policy.toml` | Default risk policy. |
 | `gate/check_attribution.py` | Attribution check for a commit range and the PR body. |
+| `gate/check_shortcuts.py` | Finds temporary fixes and silenced checks in added comments. |
 | `gate/agree.py` | Agreement filter for the two T3 passes. |
 | `gate/findings_from_answer.py` | Reads the OpenRouter review answer into `findings.json`. |
 | `tools/review_loop.py` | Fix-round counting, fix verification, and a local `status` command. |

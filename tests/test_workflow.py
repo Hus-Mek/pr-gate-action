@@ -151,6 +151,16 @@ class RunnerCostTest(unittest.TestCase):
         self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", classify)
         self.assertLess(classify.index("name: Label and comment"), classify.index(check))
 
+    def test_classify_lists_shortcuts_in_the_comment_and_fails_only_when_asked(self):
+        classify = self.jobs["classify"]
+        text = WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertRegex(text, r"(?s)      shortcut_check:.{,320}default: warn\n")
+        self.assertIn("for f in classify check_attribution check_shortcuts", classify)
+        self.assertIn("if: inputs.shortcut_check == 'fail' && steps.shortcuts.outputs.found != '0'", classify)
+        order = [classify.index(name) for name in ("id: shortcuts", "Label and comment", "Fail on shortcuts")]
+        self.assertEqual(order, sorted(order))
+
 
 class FixJobTest(unittest.TestCase):
     def setUp(self):

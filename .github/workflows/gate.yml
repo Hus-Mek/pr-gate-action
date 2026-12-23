@@ -29,6 +29,13 @@ on:
         type: string
         required: false
         default: claude-opus-5-5-high
+      shortcut_check:
+        description: >-
+          What to do when a PR adds a temporary fix without an issue link, or silences a check without a reason.
+          "warn" lists them in the summary comment; "fail" also fails classify.
+        type: string
+        required: false
+        default: warn
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Enables the AI review and the review-fix loop. Without it those steps are skipped.
@@ -144,7 +151,7 @@ jobs:
           # .github/pr-gate/risk-policy.toml, else pr-gate-action's default; never from the PR.
           src=.pr-gate-action gate="$RUNNER_TEMP/gate"
           mkdir -p "$gate"
-          for f in classify check_attribution agree findings_from_answer; do cp "$src/gate/$f.py" "$gate/$f"; done
+          for f in classify check_attribution check_shortcuts agree findings_from_answer; do cp "$src/gate/$f.py" "$gate/$f"; done
           cp "$src/tools/review_loop.py" "$gate/review_loop"
           ref=HEAD
           if [ -n "$BASE_REF" ]; then
@@ -179,6 +186,15 @@ jobs:
             echo "over_cap=$(jq -r .over_cap "$RUNNER_TEMP/result.json")"
             echo "lines=$(jq -r .lines "$RUNNER_TEMP/result.json")"
           } >> "$GITHUB_OUTPUT"
+      # Before the comment, so its findings land in it; "fail" is applied after, so they still post.
+      - name: Look for shortcuts in the added lines
+        id: shortcuts
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          found=$(python3 "$RUNNER_TEMP/gate/check_shortcuts" --range "origin/$BASE_REF...HEAD" \
+            --markdown "$RUNNER_TEMP/comment.md")
+          echo "found=$found" >> "$GITHUB_OUTPUT"
       - name: Label and comment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -212,6 +228,11 @@ jobs:
             exit 0
           fi
           echo "::error::$LINES counted lines exceed the hard cap. Split the PR, or a maintainer adds the size-exception label and re-runs this job."
+          exit 1
+      - name: Fail on shortcuts
+        if: inputs.shortcut_check == 'fail' && steps.shortcuts.outputs.found != '0'
+        run: |
+          echo "::error::This PR adds shortcuts; the pr-gate comment lists each one and how to clear it."
           exit 1
       # Last, so the label and summary comment post even when this fails. A failure here skips the
       # review: removing a trailer rewrites the commits, and that push re-runs the whole gate.

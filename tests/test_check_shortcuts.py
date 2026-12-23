@@ -1,6 +1,6 @@
 import unittest
 
-from gate.check_shortcuts import added_lines, find_shortcuts
+from gate.check_shortcuts import added_lines, find_shortcuts, render_markdown
 
 
 def rules(path, text):
@@ -54,6 +54,14 @@ class AddedLinesTest(unittest.TestCase):
                 "\\ No newline at end of file\n")
 
         self.assertEqual(added_lines(diff), [("a.py", 3, "++ counter"), ("a.py", 4, "second"), ("b c.py", 1, "third")])
+
+
+class RenderMarkdownTest(unittest.TestCase):
+    def test_lists_each_place_and_is_empty_without_findings(self):
+        found = find_shortcuts([("a.py", 7, "# TODO")])
+
+        self.assertIn("- `a.py:7`: ", render_markdown(found))
+        self.assertEqual(render_markdown([]), "")
 
 
 if __name__ == "__main__":
