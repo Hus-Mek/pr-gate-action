@@ -333,7 +333,9 @@ jobs:
                masks missing data, a test or assertion weakened, skipped or deleted); a fix at one
                caller while other callers still reach the same bug; new code that duplicates an
                existing helper; new code that does a job differently from the neighbouring code
-               with no reason in the diff. A fix that leaves the bug reachable is blocking and
+               with no reason in the diff; an added comment that excuses a workaround or only
+               repeats the code (ask for the code to change, not only the comment, and leave comments
+               that explain a constraint). A fix that leaves the bug reachable is blocking and
                states the input that still fails. The rest are non-blocking and cite the existing
                code as `path:line`.
             5. Do not post anything to GitHub. Write the surviving findings with the Write tool to
@@ -393,7 +395,9 @@ jobs:
                masks missing data, a test or assertion weakened, skipped or deleted); a fix at one
                caller while other callers still reach the same bug; new code that duplicates an
                existing helper; new code that does a job differently from the neighbouring code
-               with no reason in the diff. A fix that leaves the bug reachable is blocking and
+               with no reason in the diff; an added comment that excuses a workaround or only
+               repeats the code (ask for the code to change, not only the comment, and leave comments
+               that explain a constraint). A fix that leaves the bug reachable is blocking and
                states the input that still fails. The rest are non-blocking and cite the existing
                code as `path:line`.
             5. Do not post anything to GitHub and do not edit any file. Output the surviving findings
@@ -624,7 +628,9 @@ jobs:
                masks missing data, a test or assertion weakened, skipped or deleted); a fix at one
                caller while other callers still reach the same bug; new code that duplicates an
                existing helper; new code that does a job differently from the neighbouring code
-               with no reason in the diff. A fix that leaves the bug reachable is blocking and
+               with no reason in the diff; an added comment that excuses a workaround or only
+               repeats the code (ask for the code to change, not only the comment, and leave comments
+               that explain a constraint). A fix that leaves the bug reachable is blocking and
                states the input that still fails. The rest are non-blocking and cite the existing
                code as `path:line`.
             5. Test hygiene, only for test code this PR adds, and only what you confirm with Grep in
@@ -713,7 +719,9 @@ jobs:
                masks missing data, a test or assertion weakened, skipped or deleted); a fix at one
                caller while other callers still reach the same bug; new code that duplicates an
                existing helper; new code that does a job differently from the neighbouring code
-               with no reason in the diff. A fix that leaves the bug reachable is blocking and
+               with no reason in the diff; an added comment that excuses a workaround or only
+               repeats the code (ask for the code to change, not only the comment, and leave comments
+               that explain a constraint). A fix that leaves the bug reachable is blocking and
                states the input that still fails. The rest are non-blocking and cite the existing
                code as `path:line`.
             5. Test hygiene, only for test code this PR adds, and only what you confirm with Grep in
