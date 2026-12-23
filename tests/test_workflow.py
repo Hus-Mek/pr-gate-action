@@ -418,6 +418,9 @@ class OpenRouterReviewTest(unittest.TestCase):
             self.assertNotIn("mcp__github_inline_comment", review, job)
             self.assertNotIn("gh pr comment", review, job)
 
+    def test_every_review_prompt_covers_comments_that_excuse_a_workaround(self):
+        self.assertEqual(self.text.count("an added comment that excuses a workaround"), 4)
+
     def test_missing_key_is_skipped_and_empty_answers_fail_closed(self):
         for job in ("review-pass", "review"):
             review = self.step(job, "Review with the AI provider")
