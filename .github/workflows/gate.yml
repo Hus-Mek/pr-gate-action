@@ -995,6 +995,7 @@ jobs:
         if: >-
           steps.reuse.outcome != 'success' && (steps.token.outputs.present == 'true' || steps.claudecode.outputs.ran == 'true' ||
           (env.TIER == '3' && inputs.review_provider != 'claude' && needs.review-pass.outputs.ran == 'true'))
+        continue-on-error: true  # without the copy, a re-run reviews again; the findings are already posted
         uses: actions/upload-artifact@v4
         with:
           name: review-posted

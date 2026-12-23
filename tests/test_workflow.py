@@ -584,6 +584,10 @@ class OpenRouterReviewTest(unittest.TestCase):
                      "Post the findings both passes agree on"):
             self.assertIn("steps.reuse.outcome != 'success'", self.step("review", name), name)
 
+    def test_a_failed_save_of_the_posted_review_does_not_fail_the_gate(self):
+        # The copy only saves a re-run from reviewing again; the findings are already on the PR.
+        self.assertIn("continue-on-error: true", self.step("review", "Record that this head's review is posted"))
+
 
 if __name__ == "__main__":
     unittest.main()
