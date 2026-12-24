@@ -333,6 +333,23 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("RESOURCE_EXHAUSTED", fix_agent)
         self.assertIn("git status --porcelain", fix_agent)
 
+    def test_fix_agent_falls_back_to_claude_code_only_on_spent_quota_with_a_clean_tree(self):
+        fix_agent = self.step("fix", "Fix the blocking findings with the AI provider")
+        self.assertIn('grep -q RESOURCE_EXHAUSTED "$RUNNER_TEMP/agy-attempt.log"', fix_agent)
+        self.assertIn('[ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]', fix_agent)
+        fallback = fix_agent.index('if [ "$retry" = true ]; then')
+        claude = fix_agent[fallback:].split("          else\n            unset")[0]
+        self.assertIn("::error::", claude)
+        self.assertLess(claude.index('rm -rf "$HOME/.gemini"'), claude.index("claude -p"))
+        self.assertIn("env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL", claude)
+        self.assertIn('CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_FALLBACK_TOKEN"', claude)
+        self.assertIn('--model "$CLAUDE_FALLBACK_MODEL" --max-turns 60', claude)
+        self.assertIn('--allowedTools "$tools"', claude)
+        self.assertIn("CLAUDE_FALLBACK_MODEL: ${{ env.TIER == '1' && 'claude-sonnet-5-5' || 'claude-opus-5-5' }}", fix_agent)
+        verify = self.step("fix", "Verify the fix commit")
+        self.assertIn("QUOTA: ${{ steps.provider.outputs.quota }}", verify)
+        self.assertIn('refuse "the model quota is spent', verify)
+
     def test_only_the_claude_code_review_and_fix_agent_steps_get_the_optional_key(self):
         self.assertEqual(self.text.count("secrets.OPENROUTER_API_KEY"), 4)
         for job in ("review-pass", "review"):
@@ -360,11 +377,14 @@ class OpenRouterReviewTest(unittest.TestCase):
         fix_agent = self.step("fix", "Fix the blocking findings with the AI provider")
         self.assertEqual(
             re.findall(r"secrets\.[A-Z_]+", fix_agent),
-            ["secrets.ANTIGRAVITY_OAUTH_TOKEN", "secrets.OPENROUTER_API_KEY"],
+            ["secrets.ANTIGRAVITY_OAUTH_TOKEN", "secrets.CLAUDE_CODE_OAUTH_TOKEN", "secrets.OPENROUTER_API_KEY"],
         )
         self.assertNotIn("GH_TOKEN", fix_agent)
         self.assertNotIn("github.token", fix_agent)
-        self.assertNotIn("secrets.CLAUDE_CODE_OAUTH_TOKEN", fix_agent)
+        # Antigravity and OpenRouter runs never see the Claude subscription token.
+        self.assertIn("CLAUDE_FALLBACK_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}", fix_agent)
+        self.assertIn('env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy"', fix_agent)
+        self.assertLess(fix_agent.index("unset CLAUDE_FALLBACK_TOKEN"), fix_agent.index("--model google/gemini-4-neon --max-turns"))
 
     def test_google_provider_runs_antigravity_cli_with_restored_token(self):
         for job in ("review-pass", "review"):
@@ -519,8 +539,8 @@ class OpenRouterReviewTest(unittest.TestCase):
         self.assertIn("OPENROUTER_KEY", token)
         self.assertIn("ANTIGRAVITY_TOKEN", token)
         self.assertIn("PR_GATE_PUSH_TOKEN", token)
-        install = self.step("fix", "Install Claude Code for the OpenRouter fix agent")
-        self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'openrouter'", install)
+        install = self.step("fix", "Install Claude Code for the fix agent")
+        self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider != 'claude'", install)
         self.assertIn("@anthropic-ai/claude-code@2.1.347", install)
         agent = self.step("fix", "Fix the blocking findings with the AI provider")
         self.assertIn("if: steps.findings.outputs.ready == 'true' && inputs.review_provider != 'claude'", agent)

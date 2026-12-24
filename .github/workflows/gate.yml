@@ -25,7 +25,7 @@ on:
       antigravity_fallback_model:
         description: >-
           Antigravity CLI model tried when antigravity_model fails, for example on a spent quota. Empty turns it off.
-          If both fail, the review falls back to Claude Code when CLAUDE_CODE_OAUTH_TOKEN is set.
+          If both fail (for the fix job: both on a spent quota), Claude Code runs when CLAUDE_CODE_OAUTH_TOKEN is set.
         type: string
         required: false
         default: claude-opus-5-5-high
@@ -1260,8 +1260,8 @@ jobs:
             --model ${{ env.TIER == '1' && 'claude-sonnet-5-5' || 'claude-opus-5-5' }}
             --max-turns 60
             --allowedTools "Read,Edit,Write,Grep,Glob,Bash(git add:*),Bash(git commit:*),Bash(git diff:*),Bash(git status:*),Bash(uv run pytest:*),Bash(uv run python -m pytest:*),Bash(python -m pytest:*),Bash(python -m unittest:*),Bash(python3 -m pytest:*),Bash(python3 -m unittest:*),Bash(npm test:*)"
-      - name: Install Claude Code for the OpenRouter fix agent
-        if: steps.findings.outputs.ready == 'true' && inputs.review_provider == 'openrouter'
+      - name: Install Claude Code for the fix agent
+        if: steps.findings.outputs.ready == 'true' && inputs.review_provider != 'claude'
         run: |
           dir="$RUNNER_TEMP/claude-npm"
           rm -rf "$dir"
@@ -1278,6 +1278,8 @@ jobs:
           ANTIGRAVITY_MODEL: ${{ inputs.antigravity_model }}
           ANTIGRAVITY_FALLBACK_MODEL: ${{ inputs.antigravity_fallback_model }}
           ANTIGRAVITY_OAUTH_TOKEN: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN }}
+          CLAUDE_FALLBACK_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_FALLBACK_MODEL: ${{ env.TIER == '1' && 'claude-sonnet-5-5' || 'claude-opus-5-5' }}
           ANTHROPIC_BASE_URL: https://openrouter.ai/api
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ""
@@ -1314,6 +1316,7 @@ jobs:
             8. Do not push, and run commands from the repository root without `cd`.
         run: |
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
+          tools="Read,Edit,Write,Grep,Glob,Bash(git add:*),Bash(git commit:*),Bash(git diff:*),Bash(git status:*),Bash(uv run pytest:*),Bash(uv run python -m pytest:*),Bash(python -m pytest:*),Bash(python -m unittest:*),Bash(python3 -m pytest:*),Bash(python3 -m unittest:*),Bash(npm test:*)"
           if [ "$REVIEW_PROVIDER" = "google" ]; then
             mkdir -p "$HOME/.gemini/antigravity-cli"
             printf '%s' "$ANTIGRAVITY_OAUTH_TOKEN" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
@@ -1347,23 +1350,45 @@ jobs:
                 }
               }')
             for ANTIGRAVITY_MODEL in "$ANTIGRAVITY_MODEL" ${ANTIGRAVITY_FALLBACK_MODEL:+"$ANTIGRAVITY_FALLBACK_MODEL"}; do
-              rc=0
-              "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model "$ANTIGRAVITY_MODEL" \
+              rc=0 quota=false retry=false
+              env -u CLAUDE_FALLBACK_TOKEN "$HOME/.local/bin/agy" -p "$PROMPT" --output-format text --model "$ANTIGRAVITY_MODEL" \
                 --settings "$SETTINGS" \
-                >> "$RUNNER_TEMP/provider-fix.log" 2>&1 || rc=$?
+                > "$RUNNER_TEMP/agy-attempt.log" 2>&1 || rc=$?
+              cat "$RUNNER_TEMP/agy-attempt.log" >> "$RUNNER_TEMP/provider-fix.log"
+              # Each attempt is judged by its own output, not by an earlier model's error.
+              if [ "$rc" -ne 0 ] && grep -q RESOURCE_EXHAUSTED "$RUNNER_TEMP/agy-attempt.log"; then quota=true; fi
               # The agent writes to the tree: retry only a spent quota that left the tree untouched.
-              if [ "$rc" -eq 0 ] || ! grep -q RESOURCE_EXHAUSTED "$RUNNER_TEMP/provider-fix.log" || [ -n "$(git status --porcelain)" ]; then
+              if [ "$quota" = false ] || [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
                 break
               fi
-              echo "::warning::The Antigravity quota for $ANTIGRAVITY_MODEL is spent; trying the next model"
+              retry=true
+              echo "::warning::The Antigravity quota for $ANTIGRAVITY_MODEL is spent"
             done
+            # retry is still true only when every model spent its quota and none touched the tree.
+            if [ "$retry" = true ]; then
+              if [ -z "$CLAUDE_FALLBACK_TOKEN" ]; then
+                echo "::error::Every Antigravity model's quota is spent and CLAUDE_CODE_OAUTH_TOKEN is not set"
+              else
+                # Claude Code must not be able to read the Antigravity credential.
+                rm -rf "$HOME/.gemini"
+                echo "::notice::Fixing with Claude Code ($CLAUDE_FALLBACK_MODEL)"
+                rc=0 quota=false
+                env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL \
+                  -u CLAUDE_FALLBACK_TOKEN CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_FALLBACK_TOKEN" \
+                  claude -p "$PROMPT" --model "$CLAUDE_FALLBACK_MODEL" --max-turns 60 \
+                  --allowedTools "$tools" \
+                  >> "$RUNNER_TEMP/provider-fix.log" 2>&1 || rc=$?
+              fi
+            fi
+            echo "quota=$quota" >> "$GITHUB_OUTPUT"
             # Surface a headless permission denial in the job log; otherwise it is only in the artifact.
             grep -E 'jetski:|no output produced|auto-denied|required the .* permission' \
               "$RUNNER_TEMP/provider-fix.log" | tail -3 || true
             exit "$rc"
           else
+            unset CLAUDE_FALLBACK_TOKEN
             claude -p "$PROMPT" --model google/gemini-4-neon --max-turns 60 \
-              --allowedTools "Read,Edit,Write,Grep,Glob,Bash(git add:*),Bash(git commit:*),Bash(git diff:*),Bash(git status:*),Bash(uv run pytest:*),Bash(uv run python -m pytest:*),Bash(python -m pytest:*),Bash(python -m unittest:*),Bash(python3 -m pytest:*),Bash(python3 -m unittest:*),Bash(npm test:*)" \
+              --allowedTools "$tools" \
               > "$RUNNER_TEMP/provider-fix.log" 2>&1
           fi
       - name: Verify the fix commit
@@ -1373,6 +1398,7 @@ jobs:
           START: ${{ steps.rounds.outputs.start }}
           AGENT_OUTCOME: ${{ inputs.review_provider != 'claude' && steps.provider.outcome || steps.claude.outcome }}
           PROVIDER: ${{ inputs.review_provider }}
+          QUOTA: ${{ steps.provider.outputs.quota }}
         run: |
           gate="$RUNNER_TEMP/gate"
           refuse() {
@@ -1389,6 +1415,9 @@ jobs:
             [ -n "$note" ] && printf ' (%s)' "$note"
             return 0
           }
+          if [ "$AGENT_OUTCOME" != success ] && [ "$QUOTA" = true ]; then
+            refuse "the model quota is spent$(agent_detail)"
+          fi
           [ "$AGENT_OUTCOME" = success ] || refuse "the fix agent concluded $AGENT_OUTCOME$(agent_detail)"
           new=$(git rev-list --count "$START..HEAD")
           [ "$new" = 1 ] || refuse "expected exactly one new commit, found $new$(agent_detail)"
