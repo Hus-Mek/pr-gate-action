@@ -117,7 +117,7 @@ skips the steps that need them.
 
 | Secret | Used by | What it is |
 |---|---|---|
-| `CLAUDE_CODE_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | OAuth token for the Claude review and fix agent. Without it, no Claude AI review runs. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | OAuth token for the Claude review and fix agent, and for the Claude Code fallback of `review_provider: google`. Without it, no Claude AI review runs and there is no fallback. |
 | `ANTIGRAVITY_OAUTH_TOKEN` | `review-pass`, `review`, `fix` | Antigravity CLI credential JSON for `review_provider: google`. Without it, the Google review and review-fix loop are skipped with a notice (a skipped review never counts as a pass). |
 | `OPENROUTER_API_KEY` | `review-pass`, `review`, `fix` | OpenRouter API key for `review_provider: openrouter`. Without it, the OpenRouter review and review-fix loop are skipped with a notice (a skipped review never counts as a pass). |
 | `PR_GATE_PUSH_TOKEN` | `push-fix` | A classic personal access token with only the `repo` scope. Pushes made with the workflow's own `GITHUB_TOKEN` do not trigger new workflow runs, so the fix would never be re-reviewed. Without it, the fix loop is skipped. |
@@ -131,7 +131,10 @@ Pull requests from forks do not receive secrets, so they get `attribution` and `
 for example `antigravity_model: claude-opus-5-5-high`) with the Google AI Pro subscription
 credential in `ANTIGRAVITY_OAUTH_TOKEN`. When that model fails, for example on a spent quota, the review
 tries `antigravity_fallback_model` (default `claude-opus-5-5-high`, empty turns it off), then Claude
-Code with `CLAUDE_CODE_OAUTH_TOKEN`. Set `review_provider: openrouter` to run on Claude Code CLI
+Code with `CLAUDE_CODE_OAUTH_TOKEN`. The fix agent follows the same order, but moves on only when a
+model's quota is spent and it left the working tree and `HEAD` unchanged; Claude Code then uses the
+model of the `claude` provider's fix step (Sonnet for T1, else Opus). Without the token, or when
+quota stops the agent midway, the refusal comment says the model quota is spent. Set `review_provider: openrouter` to run on Claude Code CLI
 (`@anthropic-ai/claude-code@2.1.347`) with `google/gemini-4-neon` and `OPENROUTER_API_KEY`,
 or `review_provider: claude` to use Claude Code with `CLAUDE_CODE_OAUTH_TOKEN`. A calling repo
 changes only its `with:` and `secrets:` blocks:
